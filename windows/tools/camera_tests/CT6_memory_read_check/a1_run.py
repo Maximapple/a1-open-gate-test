@@ -60,6 +60,7 @@ A write step's result no longer lists the ten folders of /proc/driver/pcie as pr
 import argparse
 import functools
 import json
+import os
 import platform
 import re
 import struct
@@ -80,8 +81,9 @@ import what_it_says  # noqa: E402
 FIRMWARE, MODEL, BUILD = "4.00", "ILCE-1", "a1_400"
 S3 = HERE / "helper_a1"                      # this kit's folder (the name S3 is kept from s3_run.py)
 PINS = {"check": ("libJit_a1_check.so", "b8ab12f2696648158351e0d9a55bbcaad7a9ea9b592b91dff446f2e9a2c46c80"),      # a1read_v6 (2026-12-28: its sample of encoder entries is one that no step writes)
-        "dump": ("libJit_a1_dump.so", "0ad02d6bd8c670de5dd30ad499d91e3436ef1b9a2e2be4ba46adb39a5d18e4b0")}       # + the two logs
-LEVELS = {"check": 101, "dump": 102}              # numbers outside the A7 IV runner's own levels: none of its level-specific code runs
+        "dump": ("libJit_a1_dump.so", "0ad02d6bd8c670de5dd30ad499d91e3436ef1b9a2e2be4ba46adb39a5d18e4b0"),       # + the two logs
+        "s35probe": ("libJit_a1_s35probe.so", "399833092ca4b28d8b5bd151d01cccf5b67f4dd8676b7778ab6d56696df90a3f")}  # read-only S35 rawbuf/slot probe (issue #5)
+LEVELS = {"check": 101, "dump": 102, "s35probe": 103}              # numbers outside the A7 IV runner's own levels: none of its level-specific code runs
 # THE WRITE STEPS. Each is one library built from the A7 IV helper's write code with this camera's tables (helper_a1/build_a1_write.sh).
 # They change the running camera's memory until a cold boot. They are run through a1_apply.py, never by a launcher of the read-only kit.
 # Kit 0.8 (2026-12-24), THE PICTURE WINDOW: the three register-matrix cells the kits before it changed set only the sensor's AUTOFOCUS rows.
@@ -392,8 +394,154 @@ def core_log_words(f):
         "; other messages: " + " | ".join(rest[-6:]) if rest else "")]
 
 
+S35_DMM_POOLS = {
+    0x43E: "pool 0x57f (26,214,400 B; fits 5824x3264@1B/px & 5824x3864@1B/px, too small for 2B/px)",
+    0x608: "pool 0x6a3 (19,009,536 B = 5824x3264x1 exact)",
+    0x614: "pool 0x6b3 (19,009,536 B = 5824x3264x1 exact)",
+    0x49E: "pool 0x616 (42,440,704 B = 8704x4876x1)",
+    0x347: "pool 0x489 (106,954,752 B)",
+}
+
+
+def s35probe_result(data):
+    """Parse the read-only Super 35 raw-buffer / slot probe result (s35probe_a1.c)."""
+    import hashlib
+    text = data.decode("utf8", "replace")
+    lines = text.split("\n")
+    head = lines[0] if lines else ""
+    count = lambda pat: sum(1 for ln in lines if re.search(pat, ln))
+    verdict = next((ln for ln in lines if ln.startswith("VERDICT ")), "no verdict line")
+    problems = [ln for ln in lines if ln.startswith("!!")]
+    kv = {}
+    s1_slots, s0_slots = [], []
+    for ln in lines:
+        m = re.match(r"^(s[01]_slot) (\d+) (0x[0-9a-f]+) handle (0x[0-9a-f]+) w04 (0x[0-9a-f]+) unit_id (0x[0-9a-f]+) w0c (0x[0-9a-f]+)$", ln)
+        if m:
+            entry = {"index": int(m.group(2)), "address": m.group(3), "handle": int(m.group(4), 16),
+                     "w04": int(m.group(5), 16), "unit_id": int(m.group(6), 16), "w0c": int(m.group(7), 16)}
+            (s1_slots if m.group(1) == "s1_slot" else s0_slots).append(entry)
+            continue
+        m = re.match(r"^([a-zA-Z0-9_]+) (0x[0-9a-f]+) (0x[0-9a-f]+) \((\d+)\)$", ln)
+        if m:
+            kv[m.group(1)] = int(m.group(4))
+            continue
+        m = re.match(r"^(base_obj|p) (0x[0-9a-f]+) (0x[0-9a-f]+)$", ln)
+        if m:
+            kv[m.group(1)] = int(m.group(3), 16)
+            continue
+        m = re.match(r"^(view_mode) (0x[0-9a-f]+)$", ln)
+        if m:
+            kv[m.group(1)] = int(m.group(2), 16)
+            continue
+        m = re.match(r"^(view_first_scaler|view_output) (\d+x\d+)$", ln)
+        if m:
+            kv[m.group(1)] = m.group(2)
+            continue
+        m = re.match(r"^view_geom_12510a0 ([0-9 ]+)$", ln)
+        if m:
+            kv["view_geom_12510a0"] = [int(x) for x in m.group(1).split()]
+    ptr_invalid = any("pointer p out of allowed CP range" in ln for ln in lines)
+    p_val = kv.get("p")
+    ptr_valid = p_val is not None and not ptr_invalid and "p_768" in kv
+    active = None
+    active_mode = active_e0 = None
+    if ptr_valid:
+        active = "B" if kv["p_768"] == 0 else "A"
+        active_mode = kv.get("slotB_mode" if active == "B" else "slotA_mode")
+        active_e0 = kv.get("slotB_e0" if active == "B" else "slotA_e0")
+    s1_cur = kv.get("s1_cur")
+    s1_active_slot = next((s for s in s1_slots if s1_cur is not None and s["index"] == s1_cur), None)
+    s3 = {
+        "header": head, "verdict": verdict, "ready": verdict.startswith("VERDICT READY"),
+        "identity_same": count(r"SAME as the 4\.00 update$"),
+        "identity_differs": count(r"DIFFERS from the 4\.00 update$"),
+        "problem_lines": problems,
+        "view": {
+            "mode": kv.get("view_mode"),
+            "first_scaler": kv.get("view_first_scaler"),
+            "output": kv.get("view_output"),
+            "geom_12510a0": kv.get("view_geom_12510a0"),
+        },
+        "slot": {
+            "base_obj": kv.get("base_obj"), "p": p_val, "ptr_valid": ptr_valid,
+            "p_768": kv.get("p_768"), "p_770": kv.get("p_770"),
+            "active": active, "active_mode": active_mode, "active_e0": active_e0,
+            "slotA": {k: kv.get("slotA_" + k) for k in ("mode", "64", "d8", "e0")},
+            "slotB": {k: kv.get("slotB_" + k) for k in ("mode", "64", "d8", "e0")},
+        },
+        "stream1": {
+            "en": kv.get("s1_en"), "ring_n": kv.get("s1_ring_n"),
+            "cur": s1_cur, "last": kv.get("s1_last"),
+            "slots": s1_slots, "active_slot": s1_active_slot,
+        },
+        "stream0": {
+            "en": kv.get("s0_en"), "ring_n": kv.get("s0_ring_n"),
+            "cur": kv.get("s0_cur"), "last": kv.get("s0_last"),
+            "slots": s0_slots,
+        },
+        "rawout": {k: kv.get("rawout_" + k) for k in ("valid", "mode", "fmt", "state", "w60", "w04")},
+    }
+    return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+            "header_ok": head.startswith("a1read ") and "s35probe" in head and "ILCE-1 4.00" in head,
+            "euid": "not read", "sections": [ln for ln in lines if ln.startswith("== ")],
+            "problems": len(problems), "complete": "== done" in lines[-3:], "s3": s3}
+
+
+def s35probe_lines(f):
+    """Human-readable summary lines for the s35probe result (printed in full and saved to a1_report.txt)."""
+    hx = lambda v: "None" if v is None else hex(v)
+    hx8 = lambda v: "None" if v is None else "0x%08x" % v
+    lines = ["A1 4.00 s35probe (READ-ONLY), %s" % time.strftime("%Y-%m-%d %H:%M:%S"), f["header"], f["verdict"],
+             "identity: %d same, %d differ" % (f["identity_same"], f["identity_differs"])]
+    v = f["view"]
+    lines.append("resize view (0x125108c): mode=%s first_scaler=%s output=%s geom_12510a0=%s"
+                 % (hx(v["mode"]), v["first_scaler"], v["output"], v["geom_12510a0"]))
+    sl = f["slot"]
+    lines.append("slot selector: base_obj=%s p=%s ptr_valid=%s" % (hx8(sl["base_obj"]), hx8(sl["p"]), sl["ptr_valid"]))
+    if sl["ptr_valid"]:
+        lines.append("  p+0x768=%s (active: slot %s) p+0x770=%s" % (sl["p_768"], sl["active"], sl["p_770"]))
+        for lbl, key in (("slot A", "slotA"), ("slot B", "slotB")):
+            d = sl[key]
+            lines.append("  %s: mode=%s +0x64=%s +0xd8=%s +0xe0=%s" % (lbl, hx(d["mode"]), d["64"], d["d8"], d["e0"]))
+        e0 = sl["active_e0"]
+        e0_note = ("0x4337c2 format 6 path" if e0 in (0, 1) else "0x4337c2 format 0xf path" if e0 == 2 else "value %s" % e0)
+        lines.append("  active slot %s (mode=%s): [sl+0xe0]=%s -> %s" % (sl["active"], hx(sl["active_mode"]), e0, e0_note))
+    else:
+        lines.append("  pointer p not dereferenced (outside allowed CP bounds or misaligned)")
+    for lbl, st in (("stream 1", f["stream1"]), ("stream 0", f["stream0"])):
+        extra = ""
+        if lbl == "stream 1" and st["ring_n"] in (2, 6):
+            extra = " (saw [fp+0x15d0]==0 or boot default)" if st["ring_n"] == 2 else " (saw [fp+0x15d0]!=0)"
+        lines.append("GetWriteBuf %s: en=%s ring_n=%s%s cur=%s last=%s" % (lbl, st["en"], st["ring_n"], extra, st["cur"], st["last"]))
+        for slot in st["slots"]:
+            uid = slot["unit_id"]
+            if slot["handle"] == 0xFFFFFFFF:
+                tag = "unused"
+            else:
+                tag = S35_DMM_POOLS.get(uid, "unknown unit %s" % hx(uid))
+            mark = "  <-- cur" if st["cur"] is not None and slot["index"] == st["cur"] else ""
+            lines.append("  slot %d @ %s: handle=%s unit_id=%s (%s) w04=%s w0c=%s%s"
+                         % (slot["index"], slot["address"], hx8(slot["handle"]), hx(uid), tag, hx8(slot["w04"]), hx8(slot["w0c"]), mark))
+    ro = f["rawout"]
+    if ro["valid"] == 0:
+        ro_note = "not run (ignore rawout_fmt; BSS zero looks like 0xf)"
+    elif ro["valid"] == 1:
+        ro_note = "format 6" if ro["fmt"] == 1 else "format 0xf" if ro["fmt"] == 0 else "unexpected rawout_fmt=%s" % ro["fmt"]
+    else:
+        ro_note = "unknown"
+    lines.append("SyncRawOut: valid=%s mode=%s fmt=%s -> %s (state=%s w60=%s w04=%s)"
+                 % (ro["valid"], ro["mode"], ro["fmt"], ro_note, ro["state"], hx(ro["w60"]), hx(ro["w04"])))
+    if f["problem_lines"]:
+        lines += ["problem lines:"] + ["  " + ln for ln in f["problem_lines"]]
+    else:
+        lines.append("no problem lines")
+    return lines
+
+
 def check_result(data):
     """The facts of a result file. Keys the A7 IV runner prints, plus this helper's own under "s3"."""
+    if WHICH == "s35probe":
+        return s35probe_result(data)
     if WHICH in WRITE_STEPS:
         return write_result(data)
     raw_bytes = data
@@ -670,6 +818,74 @@ def known_answer(session, camera):
 
 def run_helper(data):
     """What loading the uploaded bytes gives on a model A1: the real AArch64 code in Unicorn if it is installed, else a canned text."""
+    if WHICH == "s35probe":
+        fw_root = os.environ.get("ALPK_FW_ROOT", "")
+        if fw_root:
+            try:
+                import emu_s35probe_a1 as E35
+                a1_cp = E35.load_cp(fw_root, "a1_400")
+                ram = {}
+                E35.make_view(ram, mode=0x821, first=(4336, 2438), output=(3840, 2160))
+                E35.make_slots(ram, p=0x12505C0, p768=0, p770=0, a_mode=0x820, a_e0=0, b_mode=0x821, b_64=0, b_e0=0)
+                E35.make_rings(ram, s0_en=1, s1_en=1, s0_n=2, s1_n=2, s0_cur=0, s1_cur=0, s0_last=0, s1_last=0,
+                               s1_units=[(0x101, 0, 0x43E, 0)], s0_units=[(0x201, 0, 0x608, 0)])
+                E35.make_rawout(ram, valid=0, mode=0, fmt=0, state=0, w60=0, w04=0)
+                pr = E35.ProbeRun(bytes(data), a1_cp, ram)
+                pr.go()
+                if pr.bad:
+                    raise AssertionError("the emulated s35probe helper stopped: %s" % pr.bad)
+                return pr.writes.get(E35.RESULT_PATH, b""), "emulated"
+            except ImportError:
+                pass
+        canned = (
+            "a1read s35probe_v1 s35probe for ILCE-1 4.00; read-only\n"
+            "== coprocessor memory, read-only\n"
+            "== identity: coprocessor code pages\n"
+            "page 0x128000 sha256 00  SAME as the 4.00 update\n"
+            "page 0x256000 sha256 00  SAME as the 4.00 update\n"
+            "page 0x348000 sha256 00  SAME as the 4.00 update\n"
+            "page 0x897000 sha256 00  SAME as the 4.00 update\n"
+            "== resize view (0x125108c)\n"
+            "view_mode 0x00000821\n"
+            "view_first_scaler 4336x2438\n"
+            "view_output 3840x2160\n"
+            "view_geom_12510a0 5824 3264 0 0 5784 3264 12 12 5760 3240\n"
+            "== slot selector (0x125e8e0 / 0x125e8ec)\n"
+            "base_obj 0x0125e8e0 0x0124f808\n"
+            "p 0x0125e8ec 0x012505c0\n"
+            "p_768 0x01250d28 0x00000000 (0)\n"
+            "p_770 0x01250d30 0x00000000 (0)\n"
+            "slotA_mode 0x012505e0 0x00000820 (2080)\n"
+            "slotA_64 0x01250644 0x00 (0)\n"
+            "slotA_d8 0x012506b8 0x00000000 (0)\n"
+            "slotA_e0 0x012506c0 0x00000000 (0)\n"
+            "slotB_mode 0x01250c58 0x00000821 (2081)\n"
+            "slotB_64 0x01250cbc 0x00 (0)\n"
+            "slotB_d8 0x01250d30 0x00000000 (0)\n"
+            "slotB_e0 0x01250d38 0x00000000 (0)\n"
+            "== GetWriteBuf ring (stream 1 & stream 0)\n"
+            "s0_en 0x00fd5d38 0x00000001 (1)\n"
+            "s1_en 0x00fd5d3c 0x00000001 (1)\n"
+            "s0_ring_n 0x00fd5d48 0x00000002 (2)\n"
+            "s1_ring_n 0x00fd5d4c 0x00000002 (2)\n"
+            "s0_cur 0x014b7e5c 0x00000000 (0)\n"
+            "s1_cur 0x014b7e60 0x00000000 (0)\n"
+            "s0_last 0x014b7e6c 0x00000000 (0)\n"
+            "s1_last 0x014b7e70 0x00000000 (0)\n"
+            "s1_slot 0 0x012487a8 handle 0x00000101 w04 0x00000000 unit_id 0x0000043e w0c 0x00000000\n"
+            "s0_slot 0 0x012467c8 handle 0x00000201 w04 0x00000000 unit_id 0x00000608 w0c 0x00000000\n"
+            "== SyncRawOut state (0x124f76c / 0x14cb9c8)\n"
+            "rawout_valid 0x0124f76c 0x00 (0)\n"
+            "rawout_mode 0x0124f76d 0x00 (0)\n"
+            "rawout_fmt 0x0124f76e 0x00 (0)\n"
+            "rawout_state 0x014cb9c8 0x00000000 (0)\n"
+            "rawout_w60 0x014cb9cc 0x00000000 (0)\n"
+            "rawout_w04 0x014cb9d0 0x00000000 (0)\n"
+            "== summary\n"
+            "VERDICT READY (canned)\n"
+            "== done\n"
+        )
+        return canned.encode(), "canned"
     if WHICH in WRITE_STEPS:                        # the write libraries are emulated by helper_a1/emu_a1_write.py; here only the session flow is simulated
         head = "== level %s%s" % (WHICH[1:], ": the sites of this step (build %s)" % STEP_BUILD[WHICH] if WHICH in STEP_BUILD else "")
         text = "readcheck 1 level %s\neuid 0\n%s\nDONE: every site holds the target bytes (canned)\n== done, bytes written before this line: 0\n" % (WHICH[1:], head)
@@ -736,7 +952,63 @@ def selftest(lib):
             check(g["build_problem"] and not g["ok"] and g["problem_lines"], "a library that prints another build id is a problem: the step does not count as done")
     else:
         check(f.get("ready") and not f.get("identity_differs"), "normal run: the %s helper reports a stock 4.00 camera as READY" % sim.how)
-    if sim.how == "emulated":
+    if WHICH == "s35probe":
+        check(r["result"]["header_ok"] and r["result"]["complete"] and f.get("slot", {}).get("active") == "B"
+              and f.get("slot", {}).get("active_mode") == 0x821 and f.get("stream1", {}).get("active_slot", {}).get("unit_id") == 0x43E
+              and f.get("rawout", {}).get("valid") == 0,
+              "s35probe normal run: header, completion, active slot B 0x821, stream 1 unit 0x43e, and rawout valid=0 decoded (%s)" % sim.how)
+        p_b = (
+            "a1read s35probe_v1 s35probe for ILCE-1 4.00; read-only\n"
+            "page 0x128000 sha256 00  SAME as the 4.00 update\n"
+            "view_mode 0x00000821\n"
+            "base_obj 0x0125e8e0 0x0124f808\n"
+            "p 0x0125e8ec 0x012505c0\n"
+            "p_768 0x01250d28 0x00000000 (0)\n"
+            "slotB_mode 0x01250c58 0x00000821 (2081)\n"
+            "slotB_e0 0x01250d38 0x00000000 (0)\n"
+            "s1_ring_n 0x00fd5d4c 0x00000002 (2)\n"
+            "s1_cur 0x014b7e60 0x00000000 (0)\n"
+            "s1_slot 0 0x012487a8 handle 0x00000101 w04 0x00000000 unit_id 0x0000043e w0c 0x00000000\n"
+            "rawout_valid 0x0124f76c 0x00 (0)\n"
+            "rawout_fmt 0x0124f76e 0x00 (0)\n"
+            "VERDICT READY (unit)\n== done\n"
+        ).encode()
+        r_b = s35probe_result(p_b)["s3"]
+        check(r_b["ready"] and r_b["slot"]["active"] == "B" and r_b["slot"]["active_e0"] == 0
+              and "pool 0x57f" in "\n".join(s35probe_lines(r_b)),
+              "s35probe parser: slotB 0x821 unit 0x43e rawout_valid=0")
+        p_a = (
+            "a1read s35probe_v1 s35probe for ILCE-1 4.00; read-only\n"
+            "view_mode 0x000008c1\n"
+            "base_obj 0x0125e8e0 0x0124f808\n"
+            "p 0x0125e8ec 0x012505c0\n"
+            "p_768 0x01250d28 0x00000001 (1)\n"
+            "slotA_mode 0x012505e0 0x000008c1 (2241)\n"
+            "slotA_e0 0x012506c0 0x00000001 (1)\n"
+            "s1_ring_n 0x00fd5d4c 0x00000006 (6)\n"
+            "s1_cur 0x014b7e60 0x00000002 (2)\n"
+            "s1_slot 2 0x012488b8 handle 0x00000303 w04 0x00000000 unit_id 0x00000608 w0c 0x00000000\n"
+            "rawout_valid 0x0124f76c 0x01 (1)\n"
+            "rawout_fmt 0x0124f76e 0x01 (1)\n"
+            "VERDICT READY (unit)\n== done\n"
+        ).encode()
+        r_a = s35probe_result(p_a)["s3"]
+        check(r_a["ready"] and r_a["slot"]["active"] == "A" and r_a["slot"]["active_mode"] == 0x8C1
+              and r_a["stream1"]["active_slot"]["unit_id"] == 0x608 and "format 6" in "\n".join(s35probe_lines(r_a)),
+              "s35probe parser: slotA 0x8c1 unit 0x608 rawout_valid=1 fmt=1")
+        p_bad = (
+            "a1read s35probe_v1 s35probe for ILCE-1 4.00; read-only\n"
+            "base_obj 0x0125e8e0 0x0124f808\n"
+            "p 0x0125e8ec 0x021ff900\n"
+            "!! pointer p out of allowed CP range (skipping slot dereference)\n"
+            "s1_ring_n 0x00fd5d4c 0x00000002 (2)\n"
+            "rawout_valid 0x0124f76c 0x00 (0)\n"
+            "VERDICT READY (unit)\n== done\n"
+        ).encode()
+        r_bad = s35probe_result(p_bad)["s3"]
+        check(r_bad["slot"]["ptr_valid"] is False and r_bad["slot"]["active"] is None and r_bad["problem_lines"],
+              "s35probe parser: pointer p out of allowed CP range handled safely")
+    if sim.how == "emulated" and WHICH != "s35probe":
         check(len(f["coprocessor_sites"]) == len(expected()["cp_sites"]) == 46 and f["avcam_stock"] == 101 and len(f["libmpr_sites"]) == expected()["lm_sites"] == 6,
               "normal run: every coprocessor site (46), 6 libmpr (4 rows, 2 MP4 header heights) and 101 av-cam sites are reported")
         check(f.get("stored_records") == {m: "stock (NTSC)" for m in DESIGN_MODES}, "normal run: the four stored records read as stock (NTSC)")
@@ -772,7 +1044,7 @@ def selftest(lib):
           and crop({}) is None and "movie mode 0x8c1" in crop_words(seen_in("0x8c1"))[0] and "CROP IS ON" in crop_words(seen_in("0x5001"))[0]
           and CROP_MENU in crop_words(seen_in("0x8c1"))[2] and not crop_words(seen_in("0x8c0")),
           "the APS-C / Super 35 crop is named, in Movie and in stills, and no other mode is taken for it")
-    if WHICH not in WRITE_STEPS:                    # the last argument: what the registers and the stack hold where it does not matter
+    if WHICH not in WRITE_STEPS and WHICH != "s35probe":                    # the last argument: what the registers and the stack hold where it does not matter
         if sim.how == "emulated":
             check(what_it_says.verdict(f, SAYS) == "stock", "normal run: WHAT THIS SAYS reads the stock camera as stock")
         done.extend(what_it_says.selftest(SAYS, "1e8ef8bdf922baf441eaf72ad1b0fb01"))
@@ -857,6 +1129,12 @@ def crop_words(f):
 
 def report(session, facts, which):
     f = facts["s3"]
+    if which == "s35probe":
+        lines = s35probe_lines(f)
+        session.save_bytes("a1_report.txt", ("\n".join(lines) + "\n").encode())
+        for ln in lines:
+            session.say(ln)
+        return
     if which in WRITE_STEPS:
         lines = ["A1 4.00 step %s: %s" % (which, f["what"]), "OUTCOME: %s" % f["outcome"], str(f["outcome_line"])]
         if f.get("timing_variant"):
@@ -991,7 +1269,7 @@ def main():
             facts = session.results.get("ct6", {}).get("result")
             if facts and not a.remove_only:
                 pages = facts.pop("_pages", {})
-                if a.which not in WRITE_STEPS:
+                if a.which not in WRITE_STEPS and a.which != "s35probe":
                     facts["s3"]["restart"] = restart_verdict(session.started_utc, facts["s3"], facts.get("_logs", {}), pages)
                 for addr, (name, blob) in sorted(pages.items()):
                     session.save_bytes("cp_%s_%08x.bin" % (name, addr), blob)
