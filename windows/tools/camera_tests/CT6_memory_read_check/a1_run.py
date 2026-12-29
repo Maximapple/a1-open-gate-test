@@ -82,7 +82,7 @@ FIRMWARE, MODEL, BUILD = "4.00", "ILCE-1", "a1_400"
 S3 = HERE / "helper_a1"                      # this kit's folder (the name S3 is kept from s3_run.py)
 PINS = {"check": ("libJit_a1_check.so", "b8ab12f2696648158351e0d9a55bbcaad7a9ea9b592b91dff446f2e9a2c46c80"),      # a1read_v6 (2026-12-28: its sample of encoder entries is one that no step writes)
         "dump": ("libJit_a1_dump.so", "0ad02d6bd8c670de5dd30ad499d91e3436ef1b9a2e2be4ba46adb39a5d18e4b0"),       # + the two logs
-        "s35probe": ("libJit_a1_s35probe.so", "399833092ca4b28d8b5bd151d01cccf5b67f4dd8676b7778ab6d56696df90a3f")}  # read-only S35 rawbuf/slot probe (issue #5)
+        "s35probe": ("libJit_a1_s35probe.so", "a7c77124ce5ea201df6b7da61a04c9c5c2c10d63f5b2a6cb8e7a2da403a875c3")}  # read-only S35 rawbuf/slot/fp-pool probe (issue #5)
 LEVELS = {"check": 101, "dump": 102, "s35probe": 103}              # numbers outside the A7 IV runner's own levels: none of its level-specific code runs
 # THE WRITE STEPS. Each is one library built from the A7 IV helper's write code with this camera's tables (helper_a1/build_a1_write.sh).
 # They change the running camera's memory until a cold boot. They are run through a1_apply.py, never by a launcher of the read-only kit.
@@ -400,11 +400,26 @@ S35_DMM_POOLS = {
     0x614: "pool 0x6b3 (19,009,536 B = 5824x3264x1 exact)",
     0x49E: "pool 0x616 (42,440,704 B = 8704x4876x1)",
     0x347: "pool 0x489 (106,954,752 B)",
+    0x2D9: "YCC 4K pool 0x3f1 (11 x 13,271,040 B)",
+    0x43F: "YCC 8K pool 0x580 (2 x 53,084,160 B)",
+    0x295: "YCC HD pool (3,317,760 B)",
+    0x4FA: "YCC HD pool (3,317,760 B)",
+}
+S35_SIZE_CASES = {
+    1: "8K (7680x4320)",
+    2: "4K DCI (4096x2160)",
+    3: "4K UHD (3840x2160)",
+}
+S35_FMT_NAMES = {
+    6: "format 6 (1 B/px, 0x24ca60)",
+    7: "format 7 (1.5 B/px, 0x24ca60)",
+    0xF: "format 0xf (2 B/px, 0x24ca60)",
+    0x10: "format 0x10 (2 B/px, 0x24ca60)",
 }
 
 
 def s35probe_result(data):
-    """Parse the read-only Super 35 raw-buffer / slot probe result (s35probe_a1.c)."""
+    """Parse the read-only Super 35 raw-buffer / slot / fp-pool probe result (s35probe_a1.c)."""
     import hashlib
     text = data.decode("utf8", "replace")
     lines = text.split("\n")
@@ -413,8 +428,41 @@ def s35probe_result(data):
     verdict = next((ln for ln in lines if ln.startswith("VERDICT ")), "no verdict line")
     problems = [ln for ln in lines if ln.startswith("!!")]
     kv = {}
-    s1_slots, s0_slots = [], []
+    s1_slots, s0_slots, fp_slots = [], [], []
+    fp_re = re.compile(
+        r"^fp_slot (\d+) (0x[0-9a-f]+) next (0x[0-9a-f]+) rdc_vt (0x[0-9a-f]+) "
+        r"ycc_uid (0x[0-9a-f]+) raw_uid (0x[0-9a-f]+) fmt_3b0 (0x[0-9a-f]+) "
+        r"stream (0x[0-9a-f]+) case (0x[0-9a-f]+) out (\d+x\d+) "
+        r"seq (0x[0-9a-f]+) (0x[0-9a-f]+) (0x[0-9a-f]+) "
+        r"memsize (0x[0-9a-f]+) \((\d+)\) fmt_1448 (0x[0-9a-f]+) "
+        r"e0_15d0 (0x[0-9a-f]+) b64_15d4 (0x[0-9a-f]+) phys (0x[0-9a-f]+) "
+        r"raw_geom ([0-9 ]+)$"
+    )
     for ln in lines:
+        m = fp_re.match(ln)
+        if m:
+            fp_slots.append({
+                "index": int(m.group(1)),
+                "address": m.group(2),
+                "next": int(m.group(3), 16),
+                "rdc_vt": int(m.group(4), 16),
+                "ycc_uid": int(m.group(5), 16),
+                "raw_uid": int(m.group(6), 16),
+                "fmt_3b0": int(m.group(7), 16),
+                "stream": int(m.group(8), 16),
+                "size_case": int(m.group(9), 16),
+                "out_wh": m.group(10),
+                "seq0": int(m.group(11), 16),
+                "seq1": int(m.group(12), 16),
+                "seq32": int(m.group(13), 16),
+                "memsize": int(m.group(15)),
+                "fmt_1448": int(m.group(16), 16),
+                "e0_15d0": int(m.group(17), 16),
+                "b64_15d4": int(m.group(18), 16),
+                "phys": int(m.group(19), 16),
+                "raw_geom": [int(x) for x in m.group(20).split()],
+            })
+            continue
         m = re.match(r"^(s[01]_slot) (\d+) (0x[0-9a-f]+) handle (0x[0-9a-f]+) w04 (0x[0-9a-f]+) unit_id (0x[0-9a-f]+) w0c (0x[0-9a-f]+)$", ln)
         if m:
             entry = {"index": int(m.group(2)), "address": m.group(3), "handle": int(m.group(4), 16),
@@ -451,6 +499,7 @@ def s35probe_result(data):
         active_e0 = kv.get("slotB_e0" if active == "B" else "slotA_e0")
     s1_cur = kv.get("s1_cur")
     s1_active_slot = next((s for s in s1_slots if s1_cur is not None and s["index"] == s1_cur), None)
+    fp_populated = [sl for sl in fp_slots if sl["rdc_vt"] != 0 or sl["raw_uid"] != 0 or sl["memsize"] != 0]
     s3 = {
         "header": head, "verdict": verdict, "ready": verdict.startswith("VERDICT READY"),
         "identity_same": count(r"SAME as the 4\.00 update$"),
@@ -480,6 +529,14 @@ def s35probe_result(data):
             "slots": s0_slots,
         },
         "rawout": {k: kv.get("rawout_" + k) for k in ("valid", "mode", "fmt", "state", "w60", "w04")},
+        "fp_pool": {
+            "free_head": kv.get("fp_free_head"),
+            "cap": kv.get("fp_cap"),
+            "free_cnt": kv.get("fp_free_cnt"),
+            "min_free": kv.get("fp_min_free"),
+            "slots": fp_slots,
+            "populated": fp_populated,
+        },
     }
     return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
             "header_ok": head.startswith("a1read ") and "s35probe" in head and "ILCE-1 4.00" in head,
@@ -531,6 +588,46 @@ def s35probe_lines(f):
         ro_note = "unknown"
     lines.append("SyncRawOut: valid=%s mode=%s fmt=%s -> %s (state=%s w60=%s w04=%s)"
                  % (ro["valid"], ro["mode"], ro["fmt"], ro_note, ro["state"], hx(ro["w60"]), hx(ro["w04"])))
+    fp = f.get("fp_pool") or {"slots": [], "populated": []}
+    lines.append("fp pool (0x014ba5a4, 12 x 0x15e0): free_head=%s cap=%s free_cnt=%s min_free=%s populated=%d/%d"
+                 % (hx8(fp.get("free_head")), fp.get("cap"), fp.get("free_cnt"), fp.get("min_free"),
+                    len(fp["populated"]), len(fp["slots"])))
+    if not fp["populated"]:
+        lines.append("  (no populated fp slots)")
+    for slot in fp["populated"]:
+        vt_tag = " (SplitRdcImage)" if slot["rdc_vt"] == 0x00BF9B30 else ""
+        case_tag = S35_SIZE_CASES.get(slot["size_case"], "case %d" % slot["size_case"])
+        raw_tag = S35_DMM_POOLS.get(slot["raw_uid"], "unknown unit %s" % hx(slot["raw_uid"]))
+        ycc_tag = S35_DMM_POOLS.get(slot["ycc_uid"], "unknown unit %s" % hx(slot["ycc_uid"]))
+        fmt_tag = S35_FMT_NAMES.get(slot["fmt_1448"], "format %s" % hx(slot["fmt_1448"]))
+        lines.append(
+            "  fp_slot %d @ %s: rdc_vt=%s%s stream=%d size_case=%d (%s) out=%s seq=(%d,%d,%s)"
+            % (slot["index"], slot["address"], hx8(slot["rdc_vt"]), vt_tag, slot["stream"],
+               slot["size_case"], case_tag, slot["out_wh"], slot["seq0"], slot["seq1"], hx(slot["seq32"]))
+        )
+        lines.append(
+            "    ycc_uid=%s (%s) raw_uid=%s (%s)"
+            % (hx(slot["ycc_uid"]), ycc_tag, hx(slot["raw_uid"]), raw_tag)
+        )
+        lines.append(
+            "    memsize=%s (%s B) fmt_1448=%s (%s) fmt_3b0=%s e0_15d0=%d b64_15d4=%d phys=0x%016x raw_geom=%s"
+            % (hx8(slot["memsize"]), "{:,}".format(slot["memsize"]), hx(slot["fmt_1448"]), fmt_tag,
+               hx(slot["fmt_3b0"]), slot["e0_15d0"], slot["b64_15d4"], slot["phys"], slot["raw_geom"])
+        )
+        rw, rh = slot["raw_geom"][0], slot["raw_geom"][1]
+        if rw > 0 and rh > 0 and slot["memsize"] > 0 and slot["fmt_1448"] in (6, 0xF):
+            bpp = 1 if slot["fmt_1448"] == 6 else 2
+            need = rw * rh * bpp
+            og_need = 5824 * 3864 * bpp
+            delta = slot["memsize"] - need
+            og_delta = slot["memsize"] - og_need
+            s_delta = ("+" if delta >= 0 else "") + "{:,}".format(delta)
+            s_og_delta = ("+" if og_delta >= 0 else "") + "{:,}".format(og_delta)
+            lines.append(
+                "    capacity @ %d B/px: %dx%d = %s B (%s B vs memsize); 5824x3864 = %s B (%s B vs memsize)"
+                % (bpp, rw, rh, "{:,}".format(need), s_delta,
+                   "{:,}".format(og_need), s_og_delta)
+            )
     if f["problem_lines"]:
         lines += ["problem lines:"] + ["  " + ln for ln in f["problem_lines"]]
     else:
@@ -830,6 +927,14 @@ def run_helper(data):
                 E35.make_rings(ram, s0_en=1, s1_en=1, s0_n=2, s1_n=2, s0_cur=0, s1_cur=0, s0_last=0, s1_last=0,
                                s1_units=[(0x101, 0, 0x43E, 0)], s0_units=[(0x201, 0, 0x608, 0)])
                 E35.make_rawout(ram, valid=0, mode=0, fmt=0, state=0, w60=0, w04=0)
+                E35.make_fp_pool(ram, free_head=0x014BA5B0, cap=12, free_cnt=12, min_free=10, slots={
+                    0: {
+                        "rdc_vt": 0x00BF9B30, "ycc_uid": 0x2D9, "raw_uid": 0x43E, "fmt_3b0": 6,
+                        "stream": 1, "size_case": 3, "out_wh": (3840, 2160), "seq": (1, 2, 0x123),
+                        "raw_geom": (5824, 3264, 0, 0, 5784, 3264, 12, 12, 5760, 3240),
+                        "phys": 0x420000000, "memsize": 26214400, "fmt_1448": 6, "e0_15d0": 0, "b64_15d4": 0,
+                    },
+                })
                 pr = E35.ProbeRun(bytes(data), a1_cp, ram)
                 pr.go()
                 if pr.bad:
@@ -837,8 +942,25 @@ def run_helper(data):
                 return pr.writes.get(E35.RESULT_PATH, b""), "emulated"
             except ImportError:
                 pass
+        fp_canned = [
+            "== fp pool (0x014ba5a4, 12 x 0x15e0)",
+            "fp_free_head 0x014ba5a4 0x014ba5b0 (21734832)",
+            "fp_cap 0x014ba5a8 0x0000000c (12)",
+            "fp_free_cnt 0x014ba5ac 0x0000000c (12)",
+            "fp_min_free 0x00fd6870 0x0000000a (10)",
+            "fp_slot 0 0x014ba5b0 next 0x014bbb90 rdc_vt 0x00bf9b30 ycc_uid 0x000002d9 raw_uid 0x0000043e fmt_3b0 0x00000006 stream 0x00000001 case 0x00000003 out 3840x2160 seq 0x01 0x02 0x00000123 memsize 0x01900000 (26214400) fmt_1448 0x00000006 e0_15d0 0x00000000 b64_15d4 0x00 phys 0x0000000420000000 raw_geom 5824 3264 0 0 5784 3264 12 12 5760 3240",
+        ]
+        for k in range(1, 12):
+            base = 0x014BA5B0 + k * 0x15E0
+            nxt = 0x014BA5B0 + (k + 1) * 0x15E0 if k < 11 else 0
+            fp_canned.append(
+                "fp_slot %d 0x%08x next 0x%08x rdc_vt 0x00000000 ycc_uid 0x00000000 raw_uid 0x00000000 "
+                "fmt_3b0 0x00000000 stream 0x00000000 case 0x00000000 out 0x0 seq 0x00 0x00 0x00000000 "
+                "memsize 0x00000000 (0) fmt_1448 0x00000000 e0_15d0 0x00000000 b64_15d4 0x00 "
+                "phys 0x0000000000000000 raw_geom 0 0 0 0 0 0 0 0 0 0" % (k, base, nxt)
+            )
         canned = (
-            "a1read s35probe_v1 s35probe for ILCE-1 4.00; read-only\n"
+            "a1read s35probe_v2 s35probe for ILCE-1 4.00; read-only\n"
             "== coprocessor memory, read-only\n"
             "== identity: coprocessor code pages\n"
             "page 0x128000 sha256 00  SAME as the 4.00 update\n"
@@ -881,6 +1003,7 @@ def run_helper(data):
             "rawout_state 0x014cb9c8 0x00000000 (0)\n"
             "rawout_w60 0x014cb9cc 0x00000000 (0)\n"
             "rawout_w04 0x014cb9d0 0x00000000 (0)\n"
+            + "\n".join(fp_canned) + "\n"
             "== summary\n"
             "VERDICT READY (canned)\n"
             "== done\n"
@@ -953,12 +1076,16 @@ def selftest(lib):
     else:
         check(f.get("ready") and not f.get("identity_differs"), "normal run: the %s helper reports a stock 4.00 camera as READY" % sim.how)
     if WHICH == "s35probe":
+        fp_f = f.get("fp_pool") or {}
         check(r["result"]["header_ok"] and r["result"]["complete"] and f.get("slot", {}).get("active") == "B"
               and f.get("slot", {}).get("active_mode") == 0x821 and f.get("stream1", {}).get("active_slot", {}).get("unit_id") == 0x43E
-              and f.get("rawout", {}).get("valid") == 0,
-              "s35probe normal run: header, completion, active slot B 0x821, stream 1 unit 0x43e, and rawout valid=0 decoded (%s)" % sim.how)
+              and f.get("rawout", {}).get("valid") == 0
+              and len(fp_f.get("slots", [])) == 12 and len(fp_f.get("populated", [])) >= 1
+              and fp_f["populated"][0]["memsize"] == 26214400 and fp_f["populated"][0]["fmt_1448"] == 6
+              and "format 6 (1 B/px" in "\n".join(s35probe_lines(f)),
+              "s35probe normal run: header, completion, active slot B 0x821, stream 1 unit 0x43e, rawout valid=0, and fp pool decoded (%s)" % sim.how)
         p_b = (
-            "a1read s35probe_v1 s35probe for ILCE-1 4.00; read-only\n"
+            "a1read s35probe_v2 s35probe for ILCE-1 4.00; read-only\n"
             "page 0x128000 sha256 00  SAME as the 4.00 update\n"
             "view_mode 0x00000821\n"
             "base_obj 0x0125e8e0 0x0124f808\n"
@@ -978,7 +1105,7 @@ def selftest(lib):
               and "pool 0x57f" in "\n".join(s35probe_lines(r_b)),
               "s35probe parser: slotB 0x821 unit 0x43e rawout_valid=0")
         p_a = (
-            "a1read s35probe_v1 s35probe for ILCE-1 4.00; read-only\n"
+            "a1read s35probe_v2 s35probe for ILCE-1 4.00; read-only\n"
             "view_mode 0x000008c1\n"
             "base_obj 0x0125e8e0 0x0124f808\n"
             "p 0x0125e8ec 0x012505c0\n"
@@ -996,8 +1123,36 @@ def selftest(lib):
         check(r_a["ready"] and r_a["slot"]["active"] == "A" and r_a["slot"]["active_mode"] == 0x8C1
               and r_a["stream1"]["active_slot"]["unit_id"] == 0x608 and "format 6" in "\n".join(s35probe_lines(r_a)),
               "s35probe parser: slotA 0x8c1 unit 0x608 rawout_valid=1 fmt=1")
+        p_td = (
+            "a1read s35probe_v2 s35probe for ILCE-1 4.00; read-only\n"
+            "view_mode 0x00000821\n"
+            "base_obj 0x0125e8e0 0x0124f808\n"
+            "p 0x0125e8ec 0x012505c0\n"
+            "p_768 0x01250d28 0x00000000 (0)\n"
+            "slotA_mode 0x012505e0 0x00000001 (1)\n"
+            "slotB_mode 0x01250c58 0x00000001 (1)\n"
+            "s1_ring_n 0x00fd5d4c 0x00000002 (2)\n"
+            "s1_slot 0 0x012487a8 handle 0xffffffff w04 0x00000000 unit_id 0x00000000 w0c 0x00000000\n"
+            "rawout_valid 0x0124f76c 0x00 (0)\n"
+            "fp_free_head 0x014ba5a4 0x014ba5b0 (21734832)\n"
+            "fp_cap 0x014ba5a8 0x0000000c (12)\n"
+            "fp_free_cnt 0x014ba5ac 0x0000000c (12)\n"
+            "fp_min_free 0x00fd6870 0x0000000a (10)\n"
+            "fp_slot 0 0x014ba5b0 next 0x014bbb90 rdc_vt 0x00bf9b30 ycc_uid 0x000002d9 raw_uid 0x0000043e fmt_3b0 0x00000006 stream 0x00000001 case 0x00000003 out 3840x2160 seq 0x01 0x02 0x00000123 memsize 0x01900000 (26214400) fmt_1448 0x00000006 e0_15d0 0x00000000 b64_15d4 0x00 phys 0x0000000420000000 raw_geom 5824 3264 0 0 5784 3264 12 12 5760 3240\n"
+            "VERDICT READY (unit)\n== done\n"
+        ).encode()
+        r_td = s35probe_result(p_td)["s3"]
+        td_text = "\n".join(s35probe_lines(r_td))
+        check(r_td["ready"] and r_td["slot"]["active_mode"] == 0x1
+              and len(r_td["fp_pool"]["populated"]) == 1
+              and r_td["fp_pool"]["populated"][0]["raw_uid"] == 0x43E
+              and r_td["fp_pool"]["populated"][0]["memsize"] == 0x01900000
+              and r_td["fp_pool"]["populated"][0]["fmt_1448"] == 6
+              and r_td["fp_pool"]["populated"][0]["e0_15d0"] == 0
+              and "SplitRdcImage" in td_text and "26,214,400 B" in td_text and "+3,710,464 B" in td_text,
+              "s35probe parser: USB teardown with surviving fp_pool slot 0 (0x43e, 26,214,400 B, fmt 6)")
         p_bad = (
-            "a1read s35probe_v1 s35probe for ILCE-1 4.00; read-only\n"
+            "a1read s35probe_v2 s35probe for ILCE-1 4.00; read-only\n"
             "base_obj 0x0125e8e0 0x0124f808\n"
             "p 0x0125e8ec 0x021ff900\n"
             "!! pointer p out of allowed CP range (skipping slot dereference)\n"

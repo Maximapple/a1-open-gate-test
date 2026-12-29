@@ -377,6 +377,40 @@ def put_u32(ram, addr, val):
     ram[addr] = struct.pack("<I", val & 0xFFFFFFFF)
 
 
+def put_u64(ram, addr, val):
+    ram[addr] = struct.pack("<Q", val & 0xFFFFFFFFFFFFFFFF)
+
+
+def make_fp_pool(ram, free_head=0x014BA5B0, cap=12, free_cnt=12, min_free=10, slots=None):
+    put_u32(ram, 0x014BA5A4, free_head)
+    put_u32(ram, 0x014BA5A8, cap)
+    put_u32(ram, 0x014BA5AC, free_cnt)
+    put_u32(ram, 0x00FD6870, min_free)
+    slots = slots or {}
+    for k in range(12):
+        base = 0x014BA5B0 + k * 0x15E0
+        default_next = 0x014BA5B0 + (k + 1) * 0x15E0 if k < 11 else 0
+        s = slots.get(k, {})
+        put_u32(ram, base + 0x0000, s.get("next", default_next))
+        put_u32(ram, base + 0x0178, s.get("ycc_uid", 0))
+        put_u32(ram, base + 0x0330, s.get("raw_uid", 0))
+        put_u32(ram, base + 0x03B0, s.get("fmt_3b0", 0))
+        put_u32(ram, base + 0x0438, s.get("stream", 0))
+        put_u32(ram, base + 0x0440, s.get("size_case", 0))
+        ow, oh = s.get("out_wh", (0, 0))
+        ram[base + 0x045C] = struct.pack("<HH", ow, oh)
+        s0, s1, s32 = s.get("seq", (0, 0, 0))
+        ram[base + 0x0498] = struct.pack("<BBHI", s0 & 0xFF, s1 & 0xFF, 0, s32 & 0xFFFFFFFF)
+        put_u32(ram, base + 0x13D0, s.get("rdc_vt", 0))
+        geom = s.get("raw_geom", (0,) * 10)
+        ram[base + 0x13D4] = struct.pack("<10H", *geom)
+        put_u64(ram, base + 0x13F8, s.get("phys", 0))
+        put_u32(ram, base + 0x1400, s.get("memsize", 0))
+        put_u32(ram, base + 0x1448, s.get("fmt_1448", 0))
+        put_u32(ram, base + 0x15D0, s.get("e0_15d0", 0))
+        put_u8(ram, base + 0x15D4, s.get("b64_15d4", 0))
+
+
 def make_view(ram, mode=0x821, first=(4336, 2438), output=(3840, 2160),
               geom=(5824, 3264, 0, 0, 5784, 3264, 12, 12, 5760, 3240)):
     v = bytearray(0x54)
@@ -495,6 +529,14 @@ def main():
     make_rings(ram1, s0_en=1, s1_en=1, s0_n=2, s1_n=2, s0_cur=0, s1_cur=0, s0_last=0, s1_last=0,
                s1_units=[(0x101, 0, 0x43E, 0)], s0_units=[(0x201, 0, 0x608, 0)])
     make_rawout(ram1, valid=0, mode=0, fmt=0, state=0, w60=0, w04=0)
+    make_fp_pool(ram1, slots={
+        0: {
+            "rdc_vt": 0x00BF9B30, "ycc_uid": 0x2D9, "raw_uid": 0x43E, "fmt_3b0": 6,
+            "stream": 1, "size_case": 3, "out_wh": (3840, 2160), "seq": (1, 2, 0x123),
+            "raw_geom": (5824, 3264, 0, 0, 5784, 3264, 12, 12, 5760, 3240),
+            "phys": 0x420000000, "memsize": 26214400, "fmt_1448": 6, "e0_15d0": 0, "b64_15d4": 0,
+        },
+    })
     ok &= run_case(so_bytes, "s35_slotB_0x821_1bpx", a1_cp, ram1, [
         ("VERDICT READY", lambda p, t: "VERDICT READY" in t and "== done" in t),
         ("4/4 SAME", lambda p, t: t.count("SAME as the 4.00 update") == 4),
@@ -510,6 +552,8 @@ def main():
         ("s1_slot 0 unit 0x43e", lambda p, t: "s1_slot 0 0x012487a8 handle 0x00000101 w04 0x00000000 unit_id 0x0000043e" in t),
         ("s0_slot 0 unit 0x608", lambda p, t: "s0_slot 0 0x012467c8 handle 0x00000201 w04 0x00000000 unit_id 0x00000608" in t),
         ("rawout_valid=0", lambda p, t: "rawout_valid 0x0124f76c 0x00 (0)" in t),
+        ("fp_pool header", lambda p, t: "fp_cap 0x014ba5a8 0x0000000c (12)" in t and "fp_min_free 0x00fd6870 0x0000000a (10)" in t),
+        ("fp_slot 0 s35 4k", lambda p, t: "fp_slot 0 0x014ba5b0 next 0x014bbb90 rdc_vt 0x00bf9b30 ycc_uid 0x000002d9 raw_uid 0x0000043e fmt_3b0 0x00000006 stream 0x00000001 case 0x00000003 out 3840x2160 seq 0x01 0x02 0x00000123 memsize 0x01900000 (26214400) fmt_1448 0x00000006 e0_15d0 0x00000000 b64_15d4 0x00 phys 0x0000000420000000 raw_geom 5824 3264 0 0 5784 3264 12 12 5760 3240" in t),
     ])
 
     # 2. s35_slotA_0x8c1_rawout_fmt6
@@ -519,6 +563,14 @@ def main():
     make_rings(ram2, s1_n=6, s1_cur=2, s1_last=2,
                s1_units=[(0xFFFFFFFF, 0, 0, 0), (0xFFFFFFFF, 0, 0, 0), (0x303, 7, 0x608, 9)])
     make_rawout(ram2, valid=1, mode=2, fmt=1, state=2, w60=0x1234, w04=0x5678)
+    make_fp_pool(ram2, free_cnt=11, min_free=9, slots={
+        0: {
+            "rdc_vt": 0x00BF9B30, "ycc_uid": 0x2D9, "raw_uid": 0x608, "fmt_3b0": 6,
+            "stream": 1, "size_case": 3, "out_wh": (3840, 2160), "seq": (2, 1, 0x55),
+            "raw_geom": (5824, 3264, 0, 0, 5784, 3264, 12, 12, 5760, 3240),
+            "phys": 0x421000000, "memsize": 19009536, "fmt_1448": 6, "e0_15d0": 1, "b64_15d4": 0,
+        },
+    })
     ok &= run_case(so_bytes, "s35_slotA_0x8c1_rawout_fmt6", a1_cp, ram2, [
         ("VERDICT READY", lambda p, t: "VERDICT READY" in t),
         ("p_768=1", lambda p, t: "p_768 0x01250d28 0x00000001 (1)" in t),
@@ -527,6 +579,7 @@ def main():
         ("s1_ring_n=6", lambda p, t: "s1_ring_n 0x00fd5d4c 0x00000006 (6)" in t),
         ("s1_slot 2 unit 0x608", lambda p, t: "s1_slot 2 0x012488b8 handle 0x00000303 w04 0x00000007 unit_id 0x00000608 w0c 0x00000009" in t),
         ("rawout_valid=1 fmt=1", lambda p, t: "rawout_valid 0x0124f76c 0x01 (1)" in t and "rawout_fmt 0x0124f76e 0x01 (1)" in t),
+        ("fp_slot 0 unit 0x608", lambda p, t: "fp_slot 0 0x014ba5b0 " in t and "raw_uid 0x00000608" in t and "e0_15d0 0x00000001" in t),
     ])
 
     # 3. s35_slotA_0x821_rawout_fmt0xf
@@ -535,11 +588,20 @@ def main():
     make_slots(ram3, p=0x12505C0, p768=1, p770=2, a_mode=0x821, a_e0=2)
     make_rings(ram3, s1_n=6, s1_cur=0, s1_last=0, s1_units=[(0x404, 0, 0x49E, 0)])
     make_rawout(ram3, valid=1, mode=3, fmt=0, state=2, w60=1, w04=2)
+    make_fp_pool(ram3, free_cnt=11, min_free=8, slots={
+        0: {
+            "rdc_vt": 0x00BF9B30, "ycc_uid": 0x43F, "raw_uid": 0x49E, "fmt_3b0": 0xF,
+            "stream": 1, "size_case": 1, "out_wh": (7680, 4320), "seq": (3, 0, 0x99),
+            "raw_geom": (8704, 4876, 0, 0, 8640, 4860, 0, 0, 8640, 4860),
+            "phys": 0x430000000, "memsize": 42440704, "fmt_1448": 0xF, "e0_15d0": 2, "b64_15d4": 1,
+        },
+    })
     ok &= run_case(so_bytes, "s35_slotA_0x821_rawout_fmt0xf", a1_cp, ram3, [
         ("VERDICT READY", lambda p, t: "VERDICT READY" in t),
         ("slotA_e0=2", lambda p, t: "slotA_e0 0x012506c0 0x00000002 (2)" in t),
         ("s1_slot 0 unit 0x49e", lambda p, t: "s1_slot 0 0x012487a8 handle 0x00000404 w04 0x00000000 unit_id 0x0000049e" in t),
         ("rawout_valid=1 fmt=0", lambda p, t: "rawout_valid 0x0124f76c 0x01 (1)" in t and "rawout_fmt 0x0124f76e 0x00 (0)" in t),
+        ("fp_slot 0 fmt 0xf", lambda p, t: "raw_uid 0x0000049e" in t and "fmt_1448 0x0000000f e0_15d0 0x00000002 b64_15d4 0x01" in t),
     ])
 
     # 4. ptr_null
@@ -548,6 +610,7 @@ def main():
     make_slots(ram4, p=0)
     make_rings(ram4, s1_n=2, s1_units=[(0x111, 0, 0x43E, 0)])
     make_rawout(ram4, valid=0, fmt=0)
+    make_fp_pool(ram4)
     ok &= run_case(so_bytes, "ptr_null", a1_cp, ram4, [
         ("refuses deref", lambda p, t: "!! pointer p out of allowed CP range" in t),
         ("no p_768", lambda p, t: "p_768" not in t and "slotA_mode" not in t),
@@ -561,6 +624,7 @@ def main():
     make_slots(ram5, p=0x021FF900)
     make_rings(ram5, s1_n=2)
     make_rawout(ram5, valid=0)
+    make_fp_pool(ram5)
     ok &= run_case(so_bytes, "ptr_oob_hi", a1_cp, ram5, [
         ("refuses deref", lambda p, t: "!! pointer p out of allowed CP range" in t),
         ("no slotA/B", lambda p, t: "slotA_mode" not in t and "slotB_mode" not in t),
@@ -573,6 +637,7 @@ def main():
     make_slots(ram6, p=0x012505C2)
     make_rings(ram6, s1_n=2)
     make_rawout(ram6, valid=0)
+    make_fp_pool(ram6)
     ok &= run_case(so_bytes, "ptr_unaligned", a1_cp, ram6, [
         ("refuses deref", lambda p, t: "!! pointer p out of allowed CP range" in t),
         ("no slotA/B", lambda p, t: "slotA_mode" not in t and "slotB_mode" not in t),
@@ -584,7 +649,7 @@ def main():
         ("DIFFERS", lambda p, t: "DIFFERS from the 4.00 update" in t),
         ("VERDICT NOT READY", lambda p, t: "VERDICT NOT READY" in t),
         ("only 4 id DMA reads", lambda p, t: p.dma_calls == 4),
-        ("no live sections", lambda p, t: "view_mode" not in t and "s1_ring_n" not in t),
+        ("no live sections", lambda p, t: "view_mode" not in t and "s1_ring_n" not in t and "fp_free_head" not in t and "fp_slot" not in t),
     ])
 
     # 8. wrong_body_a1m2
@@ -592,7 +657,7 @@ def main():
         ("DIFFERS", lambda p, t: "DIFFERS from the 4.00 update" in t),
         ("VERDICT NOT READY", lambda p, t: "VERDICT NOT READY" in t),
         ("only 4 id DMA reads", lambda p, t: p.dma_calls == 4),
-        ("no live sections", lambda p, t: "view_mode" not in t and "s1_ring_n" not in t),
+        ("no live sections", lambda p, t: "view_mode" not in t and "s1_ring_n" not in t and "fp_free_head" not in t and "fp_slot" not in t),
     ])
 
     # 9. result_exists
@@ -606,10 +671,41 @@ def main():
         ("transfer failed", lambda p, t: "!! transfer failed 5" in t),
         ("VERDICT NOT READY", lambda p, t: "VERDICT NOT READY" in t),
         ("stopped after 2nd dma", lambda p, t: p.dma_calls == 2),
-        ("no live sections", lambda p, t: "view_mode" not in t and "s1_ring_n" not in t),
+        ("no live sections", lambda p, t: "view_mode" not in t and "s1_ring_n" not in t and "fp_free_head" not in t and "fp_slot" not in t),
     ], dma_fail_on=2)
 
-    print("ALL 10/10 PASS" if ok else "FAILED")
+    # 11. usb_teardown_surviving_fp_pool (slots mode=0x1, rings unused, SyncRawOut valid=0, fp pool intact)
+    ram11 = {}
+    make_view(ram11, mode=0x821, first=(4336, 2438), output=(3840, 2160))
+    make_slots(ram11, p=0x12505C0, p768=0, p770=0, a_mode=0x1, a_64=0, a_d8=0, a_e0=0, b_mode=0x1, b_64=0, b_d8=0, b_e0=0)
+    make_rings(ram11, s0_en=0, s1_en=1, s0_n=2, s1_n=2, s0_cur=0, s1_cur=0, s0_last=0, s1_last=0)
+    make_rawout(ram11, valid=0, mode=0, fmt=0, state=0, w60=0, w04=0)
+    make_fp_pool(ram11, free_head=0x014BA5B0, cap=12, free_cnt=12, min_free=10, slots={
+        0: {
+            "rdc_vt": 0x00BF9B30, "ycc_uid": 0x2D9, "raw_uid": 0x43E, "fmt_3b0": 6,
+            "stream": 1, "size_case": 3, "out_wh": (3840, 2160), "seq": (1, 2, 0x123),
+            "raw_geom": (5824, 3264, 0, 0, 5784, 3264, 12, 12, 5760, 3240),
+            "phys": 0x420000000, "memsize": 26214400, "fmt_1448": 6, "e0_15d0": 0, "b64_15d4": 0,
+        },
+        1: {
+            "rdc_vt": 0x00BF9B30, "ycc_uid": 0x43F, "raw_uid": 0x49E, "fmt_3b0": 0xF,
+            "stream": 1, "size_case": 1, "out_wh": (7680, 4320), "seq": (0, 1, 0x45),
+            "raw_geom": (8704, 4876, 0, 0, 8640, 4860, 0, 0, 8640, 4860),
+            "phys": 0x430000000, "memsize": 42440704, "fmt_1448": 0xF, "e0_15d0": 2, "b64_15d4": 0,
+        },
+    })
+    ok &= run_case(so_bytes, "usb_teardown_surviving_fp_pool", a1_cp, ram11, [
+        ("VERDICT READY", lambda p, t: "VERDICT READY" in t and "== done" in t),
+        ("slots torn down to 0x1", lambda p, t: "slotA_mode 0x012505e0 0x00000001 (1)" in t and "slotB_mode 0x01250c58 0x00000001 (1)" in t),
+        ("rings idle 0xffffffff", lambda p, t: "s1_slot 0 0x012487a8 handle 0xffffffff w04 0x00000000 unit_id 0x00000000" in t),
+        ("rawout_valid=0", lambda p, t: "rawout_valid 0x0124f76c 0x00 (0)" in t),
+        ("fp_cap=12 min_free=10", lambda p, t: "fp_cap 0x014ba5a8 0x0000000c (12)" in t and "fp_min_free 0x00fd6870 0x0000000a (10)" in t),
+        ("fp_slot 0 s35 0x43e fmt=6", lambda p, t: "fp_slot 0 0x014ba5b0 next 0x014bbb90 rdc_vt 0x00bf9b30 ycc_uid 0x000002d9 raw_uid 0x0000043e fmt_3b0 0x00000006 stream 0x00000001 case 0x00000003 out 3840x2160 seq 0x01 0x02 0x00000123 memsize 0x01900000 (26214400) fmt_1448 0x00000006 e0_15d0 0x00000000 b64_15d4 0x00 phys 0x0000000420000000 raw_geom 5824 3264 0 0 5784 3264 12 12 5760 3240" in t),
+        ("fp_slot 1 0x49e fmt=0xf", lambda p, t: "fp_slot 1 0x014bbb90 next 0x014bd170 rdc_vt 0x00bf9b30 ycc_uid 0x0000043f raw_uid 0x0000049e fmt_3b0 0x0000000f stream 0x00000001 case 0x00000001 out 7680x4320 seq 0x00 0x01 0x00000045 memsize 0x02879800 (42440704) fmt_1448 0x0000000f e0_15d0 0x00000002 b64_15d4 0x00 phys 0x0000000430000000 raw_geom 8704 4876 0 0 8640 4860 0 0 8640 4860" in t),
+        ("fp_slot 11 unused", lambda p, t: "fp_slot 11 0x014c9650 next 0x00000000 rdc_vt 0x00000000" in t),
+    ])
+
+    print("ALL 11/11 PASS" if ok else "FAILED")
     return 0 if ok else 1
 
 

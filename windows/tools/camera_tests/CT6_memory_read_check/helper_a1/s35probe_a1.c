@@ -6,9 +6,10 @@
  * never relicense this file or present it as anyone else's work (GPL-3.0-only with the section 7 terms in NOTICE).
  */
 /*
- * s35probe_a1: READ-ONLY coprocessor probe for ILCE-1 firmware 4.00 Super 35 4K raw buffer & slot state (issue #5).
+ * s35probe_a1 (s35probe_v2): READ-ONLY coprocessor probe for ILCE-1 firmware 4.00 Super 35 4K raw buffer & slot state (issue #5).
  *
- * STATUS: OFFLINE-EMULATED ONLY -- not yet tested on physical hardware.
+ * STATUS: s35probe_v1 ran on ILCE-1 4.00 hardware; s35probe_v2 adds the persistent 12-slot fp object pool read and is
+ *         OFFLINE-EMULATED ONLY -- not yet tested on physical hardware.
  *
  * What it does, complete. Every step only reads; the one file it creates is its result on the RAM disk.
  *   1. Opens /tmp_wbshd/readcheck_result.txt with O_WRONLY|O_CREAT|O_EXCL (0600); if it exists, returns immediately.
@@ -21,13 +22,14 @@
  *          fully inside [CP_LO, CP_HI - 0x780], slot A (+0x20) and slot B (+0x698) plus p+0x768 / p+0x770
  *        - GetWriteBuf ring scalars and 6 slots each for stream 1 (0x12487a8) and stream 0 (0x12467c8)
  *        - SyncRawOut state (0x124f76c..0x124f76e, 0x14cb9c8..0x14cb9d0)
+ *        - persistent fp object pool (0x014ba5a4 header, 0x00fd6870 min-free watermark, 12 x 0x15e0 slots at 0x014ba5b0)
  *   5. Always unmaps, closes /dev/mem, frees the DMM buffer, and closes the result file.
  *
  * No call with direction != 0, no writable mapping, no write to any file other than RESULT_PATH.
  * Build: build_s35probe_a1.sh (AArch64, freestanding, no libc, linked only against ILCE-1 4.00 libsencore.so).
  */
 
-#define PROBE_LABEL "s35probe_v1"
+#define PROBE_LABEL "s35probe_v2"
 #define RESULT_PATH "/tmp_wbshd/readcheck_result.txt"
 #define TOTAL_CAP   (64 * 1024)
 #define CP_PAGE     4096U
@@ -142,6 +144,16 @@ static void puthex_u32(u32 v)
     for (int i = 0; i < 8; i++)
         b[2 + i] = d[(v >> (28 - 4 * i)) & 15];
     put(b, 10);
+}
+
+static void puthex_u64(u64 v)
+{
+    static const char d[] = "0123456789abcdef";
+    char b[18];
+    b[0] = '0'; b[1] = 'x';
+    for (int i = 0; i < 16; i++)
+        b[2 + i] = d[(v >> (60 - 4 * i)) & 15];
+    put(b, 18);
 }
 
 static void putaddr(u64 v)
@@ -335,6 +347,57 @@ static void dump_ring(const char *label, u32 base)
     }
 }
 
+static void dump_fp_pool(void)
+{
+    print_u32("fp_free_head", 0x014ba5a4U);
+    print_u32("fp_cap",       0x014ba5a8U);
+    print_u32("fp_free_cnt",  0x014ba5acU);
+    print_u32("fp_min_free",  0x00fd6870U);
+    for (u32 k = 0; k < 12 && cp_ok; k++) {
+        u32 base = 0x014ba5b0U + k * 0x15e0U;
+        u32 next = 0, ycc_uid = 0, raw_uid = 0, fmt_3b0 = 0;
+        u32 stream = 0, size_case = 0, rdc_vt = 0, fmt_1448 = 0, e0_15d0 = 0;
+        u8 b45c[4], b498[8], geom[20], b13f8[12], b64_15d4 = 0;
+        if (!cp_u32(base + 0x0000U, &next)) return;
+        if (!cp_u32(base + 0x0178U, &ycc_uid)) return;
+        if (!cp_u32(base + 0x0330U, &raw_uid)) return;
+        if (!cp_u32(base + 0x03b0U, &fmt_3b0)) return;
+        if (!cp_u32(base + 0x0438U, &stream)) return;
+        if (!cp_u32(base + 0x0440U, &size_case)) return;
+        if (!cp_bytes(base + 0x045cU, b45c, 4)) return;
+        if (!cp_bytes(base + 0x0498U, b498, 8)) return;
+        if (!cp_u32(base + 0x13d0U, &rdc_vt)) return;
+        if (!cp_bytes(base + 0x13d4U, geom, 20)) return;
+        if (!cp_bytes(base + 0x13f8U, b13f8, 12)) return;
+        if (!cp_u32(base + 0x1448U, &fmt_1448)) return;
+        if (!cp_u32(base + 0x15d0U, &e0_15d0)) return;
+        if (!cp_u8(base + 0x15d4U, &b64_15d4)) return;
+        u64 phys = ((u64)le32(b13f8 + 4) << 32) | (u64)le32(b13f8);
+        u32 memsize = le32(b13f8 + 8);
+        puts_("fp_slot "); putnum((u64)k); puts_(" "); puthex_u32(base);
+        puts_(" next "); puthex_u32(next);
+        puts_(" rdc_vt "); puthex_u32(rdc_vt);
+        puts_(" ycc_uid "); puthex_u32(ycc_uid);
+        puts_(" raw_uid "); puthex_u32(raw_uid);
+        puts_(" fmt_3b0 "); puthex_u32(fmt_3b0);
+        puts_(" stream "); puthex_u32(stream);
+        puts_(" case "); puthex_u32(size_case);
+        puts_(" out "); putnum((u64)le16(b45c)); puts_("x"); putnum((u64)le16(b45c + 2));
+        puts_(" seq "); puthex_u8(b498[0]); puts_(" "); puthex_u8(b498[1]); puts_(" "); puthex_u32(le32(b498 + 4));
+        puts_(" memsize "); puthex_u32(memsize); puts_(" ("); putnum((u64)memsize); puts_(")");
+        puts_(" fmt_1448 "); puthex_u32(fmt_1448);
+        puts_(" e0_15d0 "); puthex_u32(e0_15d0);
+        puts_(" b64_15d4 "); puthex_u8(b64_15d4);
+        puts_(" phys "); puthex_u64(phys);
+        puts_(" raw_geom");
+        for (u32 g = 0; g < 10; g++) {
+            puts_(" ");
+            putnum((u64)le16(geom + 2 * g));
+        }
+        puts_("\n");
+    }
+}
+
 /* ------------------------------------------------------------------ main probe */
 static void run(void)
 {
@@ -465,6 +528,12 @@ static void run(void)
         print_u32("rawout_state", 0x014cb9c8U);
         print_u32("rawout_w60", 0x014cb9ccU);
         print_u32("rawout_w04", 0x014cb9d0U);
+    }
+
+    /* Section 5: persistent fp object pool (0x014ba5a4, 12 x 0x15e0) */
+    if (cp_ok) {
+        puts_("== fp pool (0x014ba5a4, 12 x 0x15e0)\n");
+        dump_fp_pool();
     }
 
 cleanup:
