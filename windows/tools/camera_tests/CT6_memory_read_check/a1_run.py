@@ -171,6 +171,17 @@ WRITE_STEPS = {
     "W17": ("libJit_a1_W17.so", "fbfddabaf63d6cb1003e543a5981407d41aec95df07b229dcb81c21e7ab60be6", "put back the screen words lcdfill_a1_v1"),
     "C19": ("libJit_a1_C19.so", "0a2f5ca6eb6f8c121bceef33b0572ab8409caf861b67b41785d00942a3df1d95", "apply the C3 preview routine lcdcycle_a1_v1 (3:2, 2:1, 2.25:1, 2.4:1; code in appFw.so: the routine, then one branch to it)"),
     "C20": ("libJit_a1_C20.so", "b4e84002cbb78ce8401a97e45afd203051ef2e194f15da371b0aedd2e49b6199", "put back the C3 preview routine lcdcycle_a1_v1"),
+    # Z5/Z6: RAM-only Super 35 3:2 Open Gate Path B prototype (s35ogh2880_a1_v2, modes 0x821/0x8c1, column 5, sensor mode 0x12).
+    # Y5/Y6: RAM-only Super 35 bottom-band diagnostic (s35t5_a1_v1, stock 5784x3264 -> 4336x2438 -> 3840x2160 stage +600 rows down).
+    # OFFLINE-EMULATED ONLY -- not yet tested on physical hardware. Avoid 59.94p/50p (no H19 / 0xa17156 hook).
+    "Z5": ("libJit_a1_Z5.so", "2e95e6dd1cdc1094a47cdf052e9ea2f5dd074d6aa744e4abd8869b90a836681d",
+           "apply the Super 35 3:2 Open Gate prototype s35ogh2880_a1_v2 (OFFLINE-EMULATED ONLY; modes 0x821/0x8c1, col 5, lead=8, by=956, A=1037, B=969, stock AF 1399, +6/+7=27/32, 5760x3840 -> 4320x2880 -> 3840x2560; avoid 59.94p/50p)"),
+    "Z6": ("libJit_a1_Z6.so", "6b61d4bc9b5ae856b9733f7614c52c6cc5cad1844f1d9140887ebf81bd7d0b65",
+           "put back the Super 35 3:2 Open Gate prototype s35ogh2880_a1_v2"),
+    "Y5": ("libJit_a1_Y5.so", "fd3a6d1f5c8c05a9a129270cb7ea5e267c2ee19d68dfadf4cc484b53c1dfad91",
+           "apply the diagnostic Super 35 bottom-band step s35t5_a1_v1 (OFFLINE-EMULATED ONLY; 3840-row S35 readout, stock 5784x3264 -> 4336x2438 -> 3840x2160 stage +600 rows down, stock AF 1399, stock 1/1 sampling; avoid 59.94p/50p)"),
+    "Y6": ("libJit_a1_Y6.so", "b6b3a9b5f19dcf38a6b40ad31f460ca581553d78d9079997fa745e8048d6cf08",
+           "put back the diagnostic Super 35 bottom-band step s35t5_a1_v1"),
 }
 PINS.update({k: v[:2] for k, v in WRITE_STEPS.items()})
 # This body's facts for WHAT THIS SAYS, the last lines of a check and a dump (what_it_says.py). The camera's own stop ("FW: S-Ele Refresh ng force
@@ -192,17 +203,17 @@ WORKED_OUT_AGAIN = (
     "  USB when you see the picture, apply again, and leave the mode dial there until you have your clips.")
 SAYS = what_it_says.camera(
     WRITE_STEPS, designs=lambda step: kit_design(DESIGNS[step]), names=STEP_NAMES, parts=OPEN_GATE_PARTS, records=STEP_RECORDS,
-    elsewhere=("I19", "I20", "J19", "J20", "H19", "H20", "C19", "C20"), elsewhere_words="XAVC S-I, 60p / 50p and the C3 preview", others=("R5", "T5", "P16"),
+    elsewhere=("I19", "I20", "J19", "J20", "H19", "H20", "C19", "C20", "Z5", "Z6", "Y5", "Y6"), elsewhere_words="XAVC S-I, 60p / 50p, the C3 preview and the S35 sensor steps (Z5, Y5)", others=("R5", "T5", "P16"),
     switch_clears_log=True, own_stop=(0x42b1ba, 0x42b1ad), own_stop_from=0x42b39f, frames="r10", stamp=4,
     preview=lambda: preview_words(), preview_steps=("S16", "W16"), wider={"M19": "L19"}, wider_words="29.97p",
     rebuilt={"L5": STEP_RECORDS["T5"], "R5": STEP_RECORDS["T5"]}, rebuilt_words=WORKED_OUT_AGAIN)
-LEVELS.update({k: {"L": 200, "S": 300, "C": 400, "N": 500, "I": 700, "R": 800, "W": 900, "T": 1100, "P": 1200, "M": 1300, "J": 1400, "H": 1500}[k[0]] + int(k[1:]) for k in WRITE_STEPS})
+LEVELS.update({k: {"L": 200, "S": 300, "C": 400, "N": 500, "I": 700, "R": 800, "W": 900, "T": 1100, "P": 1200, "M": 1300, "J": 1400, "H": 1500, "Z": 1600, "Y": 1700}[k[0]] + int(k[1:]) for k in WRITE_STEPS})
 # The libraries of the sensor steps, of the 29.97p steps and of the 59.94p one print the build id of their design; a step whose library prints another one
 # does not count as done.
 STEP_BUILD = {"L5": "6c2685449da33981b50a127941d4cd51", "R5": "db05182560cce22905d0e68d598ea7e4", "T5": "dae5995b1417a1423377a6c87ce8aea3",
               "P16": "063d87d3f859ca23b05d8a6434b68782", "M19": "ea6d4e4fc0dd36b9350d86b7003d8f7e", "J19": "0992ace09baffb43f69d07afca2975b9",
-              "H19": "ea4fa046330c098167a53699da0501b0"}
-STEP_BUILD.update({"L6": STEP_BUILD["L5"], "R6": STEP_BUILD["R5"], "T6": STEP_BUILD["T5"], "P17": STEP_BUILD["P16"], "M20": STEP_BUILD["M19"], "J20": STEP_BUILD["J19"], "H20": STEP_BUILD["H19"]})
+              "H19": "ea4fa046330c098167a53699da0501b0", "Z5": "907f1014a930604733e9bcc15f42dcd8", "Y5": "9572aa1ab11403a48d30c217e597e1cc"}
+STEP_BUILD.update({"L6": STEP_BUILD["L5"], "R6": STEP_BUILD["R5"], "T6": STEP_BUILD["T5"], "P17": STEP_BUILD["P16"], "M20": STEP_BUILD["M19"], "J20": STEP_BUILD["J19"], "H20": STEP_BUILD["H19"], "Z6": STEP_BUILD["Z5"], "Y6": STEP_BUILD["Y5"]})
 WHICH = "check"
 DESIGN_MODES = ("0x820", "0x2820", "0x8c0", "0x28c0")
 # The APS-C / Super 35 crop, by the columns of the register matrix: its movie modes (5: 4K at 24p, 25p and 30p; 6 and 7: HD) and its stills live view
@@ -324,6 +335,8 @@ def any_left(f, steps=()):
     core has not started again since: a restart, a switch-off or a sleep puts all of it back. It does not show that a step is there in full: what_it_says
     tells that, from every place. steps: what was applied. If that is more on the camera core than the screen, the screen's places do not count: the C3
     routine writes them too, and on this body also after a sleep has put them back to stock."""
+    if (set(steps) & {"Z5", "Y5"}) and not any(k in ("L5", "R5", "T5", "P16") for k in steps):
+        return None
     more = any(k in WRITE_STEPS and k not in SAYS.preview_steps + SAYS.elsewhere and not k.endswith("19") for k in steps)
     by_c3 = set().union(*preview_words().values()) if more else ()
     read = [s for s in f.get("coprocessor_sites") or [] if not s["name"].startswith(FILLED_BY_CAMERA) and s["state"] != "NOT READ" and int(s["address"], 16) not in by_c3]

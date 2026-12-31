@@ -194,7 +194,17 @@ MOVIE = ("Movie (the mode dial on Movie, the film symbol; 24p (23.98p) in XAVC H
 MOVIE_30 = ("Movie (the mode dial on Movie, the film symbol; File Format XAVC S 4K or XAVC S-I 4K, Rec Frame Rate 30p (25p on a PAL camera); "
             "APS-C S35 Shooting Off; Proxy Recording off)")
 MOVIE_60 = MOVIE_30.replace("30p (25p on a PAL camera)", "60p (50p on a PAL camera)")
+MOVIE_S35 = ("Movie (the Still/Movie/S&Q switch on Movie; 24p (23.98p) in XAVC HS 4K, XAVC S 4K or XAVC S-I 4K, or on a PAL camera 25p in XAVC S 4K or "
+             "XAVC S-I 4K; APS-C S35 Shooting ON; Proxy Recording off)")
+MOVIE_S35_30 = ("Movie (the Still/Movie/S&Q switch on Movie; File Format XAVC S 4K or XAVC S-I 4K, Rec Frame Rate 30p (25p on a PAL camera); "
+                "APS-C S35 Shooting ON; Proxy Recording off; do NOT select 60p/50p)")
 AT_24P = ("0x8c0", "0x28c0")                      # the 23.98p modes of the four that the open gate changes; 29.97p and 59.94p are 0x820 or 0x2820
+S35_MODES = ("0x821", "0x8c1")
+S35_AT_24P = ("0x8c1",)
+
+
+def is_s35(steps):
+    return bool(set(steps) & {"Z5", "Y5"})
 
 
 def say(text=""):
@@ -378,6 +388,8 @@ def record_in(a):
 
 def movie_setting(steps):
     """The movie setting that a run with these steps is to be looked at in: 30p after apply --rate30 and 60p after apply --rate60, which is what those are for."""
+    if is_s35(steps):
+        return MOVIE_S35_30 if "M19" in steps else MOVIE_S35
     text = MOVIE_60 if "H19" in steps else MOVIE_30 if "M19" in steps else MOVIE
     return text.replace(", XAVC S 4K or XAVC S-I 4K", " or XAVC S 4K").replace("XAVC S 4K or XAVC S-I 4K", "XAVC S 4K") if si_left_out(steps) else text
 
@@ -386,7 +398,8 @@ def only_24p(f, steps):
     """What to say when 29.97p (or 59.94p) was set up as well, but the camera was in a 23.98p mode when the closing dump was made. (On a PAL camera all four modes are
     25p, and its stored records say so.)"""
     mode = ((f.get("decoded") or {}).get("resize_view") or {}).get("mode")
-    if "M19" not in steps or mode not in AT_24P or "PAL" in str((f.get("stored_records") or {}).get(mode)):
+    at24 = S35_AT_24P if is_s35(steps) else AT_24P
+    if "M19" not in steps or mode not in at24 or "PAL" in str((f.get("stored_records") or {}).get(mode)):
         return []
     rate, exact = ("60p", "59.94p") if "H19" in steps else ("30p", "29.97p")
     return ["The camera was at 24p (23.98p) when this was read, so this run does not show yet whether %s (%s) records." % (rate, exact),
@@ -422,9 +435,11 @@ def neither_form(f):
             "  Battery out for 10 seconds: that puts everything back. To apply: with %s, at 4K 25p, and connect USB when you see the picture." % ON_MOVIE]
 
 
-def saw_4k_movie(f):
-    """Whether the camera was in one of the four 4K movie modes when this dump was made (or in none since the last one)."""
+def saw_4k_movie(f, steps=()):
+    """Whether the camera was in one of the four 4K movie modes (or S35 0x821/0x8c1 with --s35) when this dump was made (or in none since the last one)."""
     d = f.get("decoded") or {}
+    if is_s35(steps):
+        return (d.get("resize_view") or {}).get("mode") in S35_MODES or (d.get("sensor_registers") or {}).get("closest_column") == 5
     return (d.get("resize_view") or {}).get("mode") in a1_run.DESIGN_MODES or (d.get("sensor_window_registers_now") or {}).get("state") not in (None, "another mode")
 
 
@@ -436,8 +451,22 @@ def closing_answer(f, steps):
     held, words = what_it_says.closing(f, steps, a1_run.SAYS)
     if held == "worked out again":                            # a PAL camera on its way between still images and Movie: known, and nothing to report
         return held, ["!" * 78, *words, "!" * 78, ">>> Unplug USB now, and take the battery out for 10 seconds."]
-    if held == "in place" and restart != "restarted" or held == "not looked at" and restart == "no restart":
+    if is_s35(steps) and held == "mixed":
+        agree, awords, _, _ = what_it_says.agreement(f, steps, a1_run.SAYS)
+        if agree == "in place" and what_it_says.mixed(f.get("steps_held") or {}, a1_run.SAYS) == "the output size and the encoder side without the sensor side":
+            held = "in place"
+            unseen = (("  (%s: this dump does not look at the places of those steps.)" % a1_run.SAYS.elsewhere_words,)
+                      + what_it_says.about_wider(steps, a1_run.SAYS))
+            words = ("Everything that this dump checks is still in place: %s." % awords,
+                     *what_it_says.about_preview(f, a1_run.SAYS),
+                     *unseen)
+    s35_bad_restart = is_s35(steps) and restart in ("restarted", "switched off", "battery out")
+    if held == "in place" and not s35_bad_restart and restart != "restarted" or held == "not looked at" and restart == "no restart":
         return "in place", ["NO RESTART. " + words[0], *words[1:], *(ln for ln in log[1:] if "WHAT THIS SAYS" not in ln)]
+    if is_s35(steps) and held == "not looked at" and restart == "restarted":
+        return "restarted", ["!" * 78, *log, "!" * 78, ">>> Unplug USB now. Nothing needs putting back."]
+    if is_s35(steps) and held == "not looked at" and restart in ("switched off", "battery out"):
+        return restart, ["!" * 78, "THE STEPS ARE NOT IN THE CAMERA'S MEMORY ANY MORE:", *log, "!" * 78, ">>> Unplug USB now. Nothing needs putting back."]
     unsure = held not in ("gone", "in place")                 # a part is still there, or not every place could be read
     out = ["!" * 78, *(words if unsure else ["THE STEPS ARE NOT IN THE CAMERA'S MEMORY ANY MORE:"] if restart != "restarted" else []), *log]
     if held == "encoder only":
@@ -458,22 +487,33 @@ def closing_selftest(steps):
     cam, places, seen = a1_run.SAYS, a1_run.expected()["cp_sites"], [k for k in steps if k not in a1_run.SAYS.elsewhere]
     core, encoder = [k for k in seen if not k.endswith("19")], [k for k in seen if k.endswith("19")]
 
+    s35 = is_s35(steps)
+
     def answer(held, change=None, state=None, words=None, **kw):
         f = a1_run.check_result(what_it_says.read_out(held, cam, places, change=change, words=words, **kw).encode())["s3"]
         left = a1_run.any_left(f, steps)
         wrote = "20261227T000000Z"
         start = {"kind": "restart", "start": restart_log.utc(wrote) + 40, "exact": True, "reason": []}
-        f["restart"] = dict(restart_log.verdict(b"", wrote, None, left), state=state or ("no restart" if left else "switched off"), written_utc=wrote, starts=[start], restart=0)
+        default_state = "no restart" if left else ("not known" if left is None and held else "switched off")
+        f["restart"] = dict(restart_log.verdict(b"", wrote, None, left), state=state or default_state, written_utc=wrote, starts=[start], restart=0)
         got, lines = closing_answer(f, steps)
         return got, "\n".join(lines)
 
-    names = [x["name"] for x in places if what_it_says.agreement(a1_run.check_result(what_it_says.read_out(seen, cam, places, change={x["name"]: "STOCK"}).encode())["s3"], seen, cam)[2]]
-    good = answer(seen)
-    cases = [(good[0] == "in place" and good[1].startswith("NO RESTART. Everything is still in place: ") and "!!!" not in good[1], "every place holds its value and no restart: in place")]
-    for state, want in (("STOCK", "partly"), ("OTHER", "partly"), ("NOT READ", "not known")):
-        got = [answer(seen, {n: state}) for n in names if len(seen) > 1 or len(names) > 1]
-        cases.append((all(g[0] == want and "NO RESTART" not in g[1] and "Everything is still in place" not in g[1] and "Do not record" in g[1] for g in got),
-                      "any one of the %d places on the camera core at %s: %s, and it says not to record" % (len(names), state, want)))
+    names = [x["name"] for x in places if what_it_says.agreement(a1_run.check_result(what_it_says.read_out(seen, cam, places, change={x["name"]: "STOCK"}).encode())["s3"], seen, cam)[2]] if seen else []
+    good = answer(seen, state="no restart") if not seen else answer(seen)
+    if not seen:
+        good_ok = good[0] == "in place" and good[1].startswith("NO RESTART.") and "!!!" not in good[1]
+    elif s35:
+        good_ok = good[0] == "in place" and good[1].startswith("NO RESTART. Everything that this dump checks is still in place: ") and "S35 sensor steps (Z5, Y5)" in good[1] and "!!!" not in good[1]
+    else:
+        good_ok = good[0] == "in place" and good[1].startswith("NO RESTART. Everything is still in place: ") and "!!!" not in good[1]
+    cases = [(good_ok, "every place holds its value and no restart: in place")]
+    if names:
+        for state, want in (("STOCK", "partly"), ("OTHER", "partly"), ("NOT READ", "not known")):
+            expect = "encoder only" if s35 and len(names) == 1 and state in ("STOCK", "NOT READ") else want
+            got = [answer(seen, {n: state}) for n in names if len(seen) > 1 or len(names) > 1]
+            cases.append((all(g[0] == expect and "NO RESTART" not in g[1] and "Everything is still in place" not in g[1] and "Do not record" in g[1] for g in got),
+                          "any one of the %d places on the camera core at %s: %s, and it says not to record" % (len(names), state, expect)))
     if core and encoder:
         slept = answer(encoder)
         cases.append((slept[0] == "encoder only" and "ONLY THE ENCODER SIDE" in slept[1] and "battery out for 10 seconds" in slept[1], "only the encoder side is left (a sleep): a mixed state"))
@@ -489,16 +529,34 @@ def closing_selftest(steps):
                       "a PAL camera that has been in Still since: it says why a part is gone, and to apply on MOVIE; one record alone is not taken for that"))
         cases.append((where_to_stand("PAL") and where_to_stand("NTSC") and not where_to_stand("") and neither_form({"problem_lines": ["!! the stored records hold neither timing variant (x)"]})
                       and not neither_form({"problem_lines": []}) and not neither_form(None), "the sensor side's form (50 or 60 Hz) has its lines, and so has a refusal of records in neither form"))
-    modes = [not_in_4k({"decoded": {"resize_view": {"mode": m}, "sensor_window_registers_now": {"state": "another mode"}}}) for m in ("0x8c1", "0x5001", "0x5000")]
-    cases.append(("APS-C / SUPER 35 CROP" in modes[0][0] and a1_run.CROP_MENU in modes[0][1] and all(len(m) == 1 and "NOT IN A 4K MOVIE MODE" in m[0] for m in modes[1:])
-                  and "APS-C S35 Shooting Off" in MOVIE, "a clip made in the APS-C / Super 35 crop: it says so, and which setting to change"))
-    seen_at = lambda mode, system="NTSC": only_24p({"decoded": {"resize_view": {"mode": mode}}, "stored_records": {mode: "applied (%s)" % system}}, steps)
-    rate = "60p" if "H19" in steps else "30p" if "M19" in steps else ""                       # what this run is to be looked at in; "" = 24p or 25p
-    cases.append((all((rate and "whether %s (" % rate in " ".join(seen_at(m)) and ">>> Please set %s in" % rate in " ".join(seen_at(m))) if rate else not seen_at(m) for m in AT_24P)
-                  and not any(seen_at(m) for m in ("0x820", "0x2820", "0x5001", None)) and not only_24p({}, steps) and not any(seen_at(m, "PAL") for m in AT_24P)
-                  and [x for x in ("30p", "60p") if "Rec Frame Rate %s (" % x in movie_setting(steps)] == ([rate] if rate else []) and ("M19 writes 48 more places" in good[1]) == bool(rate)
-                  and all(x in movie_setting(steps) for x in ("APS-C S35 Shooting Off", "Proxy Recording off")),
-                  "it asks for %s, names the places that nobody looked at, and says so when the clip was made at 24p" % rate if rate else "it asks for 24p or 25p, and says nothing about 30p or 60p"))
+    if s35:
+        nf = not_in_4k({"decoded": {"resize_view": {"mode": "0x8c0"}}}, steps)
+        cases.append(("APS-C / SUPER 35 4K MOVIE MODE" in nf[0] and a1_run.CROP_MENU in nf[1] and "to On" in nf[1]
+                      and saw_4k_movie({"decoded": {"resize_view": {"mode": "0x8c1"}}}, steps)
+                      and not saw_4k_movie({"decoded": {"resize_view": {"mode": "0x8c0"}}}, steps),
+                      "s35: recognises 0x8c1/0x821 and asks to set APS-C S35 Shooting to On when in full frame"))
+        seen_s35 = lambda mode, system="NTSC": only_24p({"decoded": {"resize_view": {"mode": mode}}, "stored_records": {mode: "applied (%s)" % system}}, steps)
+        rate = "30p" if "M19" in steps else ""
+        cases.append((all((rate and "whether %s (" % rate in " ".join(seen_s35(m)) and ">>> Please set %s in" % rate in " ".join(seen_s35(m))) if rate else not seen_s35(m) for m in S35_AT_24P)
+                      and not any(seen_s35(m) for m in ("0x821", "0x8c0", "0x820", None))
+                      and not any(seen_s35(m, "PAL") for m in S35_AT_24P)
+                      and all(x in movie_setting(steps) for x in ("APS-C S35 Shooting ON", "Proxy Recording off"))
+                      and ("M19 writes 48 more places" in good[1]) == bool(rate)
+                      and a1_run.any_left(a1_run.check_result(what_it_says.read_out(seen, cam, places).encode())["s3"], steps) is None
+                      and answer(seen, state="switched off")[0] == "switched off"
+                      and answer(seen, state="restarted")[0] == "restarted",
+                      "s35: asks for APS-C S35 Shooting ON and tracks 0x8c1 for %s" % (rate or "24p/25p")))
+    else:
+        modes = [not_in_4k({"decoded": {"resize_view": {"mode": m}, "sensor_window_registers_now": {"state": "another mode"}}}) for m in ("0x8c1", "0x5001", "0x5000")]
+        cases.append(("APS-C / SUPER 35 CROP" in modes[0][0] and a1_run.CROP_MENU in modes[0][1] and all(len(m) == 1 and "NOT IN A 4K MOVIE MODE" in m[0] for m in modes[1:])
+                      and "APS-C S35 Shooting Off" in MOVIE, "a clip made in the APS-C / Super 35 crop: it says so, and which setting to change"))
+        seen_at = lambda mode, system="NTSC": only_24p({"decoded": {"resize_view": {"mode": mode}}, "stored_records": {mode: "applied (%s)" % system}}, steps)
+        rate = "60p" if "H19" in steps else "30p" if "M19" in steps else ""                       # what this run is to be looked at in; "" = 24p or 25p
+        cases.append((all((rate and "whether %s (" % rate in " ".join(seen_at(m)) and ">>> Please set %s in" % rate in " ".join(seen_at(m))) if rate else not seen_at(m) for m in AT_24P)
+                      and not any(seen_at(m) for m in ("0x820", "0x2820", "0x5001", None)) and not only_24p({}, steps) and not any(seen_at(m, "PAL") for m in AT_24P)
+                      and [x for x in ("30p", "60p") if "Rec Frame Rate %s (" % x in movie_setting(steps)] == ([rate] if rate else []) and ("M19 writes 48 more places" in good[1]) == bool(rate)
+                      and all(x in movie_setting(steps) for x in ("APS-C S35 Shooting Off", "Proxy Recording off")),
+                      "it asks for %s, names the places that nobody looked at, and says so when the clip was made at 24p" % rate if rate else "it asks for 24p or 25p, and says nothing about 30p or 60p"))
     stock, again = answer([]), answer([], state="restarted")
     cases.append((stock[0] == "switched off" and again[0] == "restarted" and "NOT IN THE CAMERA'S MEMORY" in stock[1] and "BY ITSELF" in again[1], "nothing left: switched off, or restarted by itself"))
     for ok, what in cases:
@@ -507,8 +565,11 @@ def closing_selftest(steps):
         raise SystemExit("STOP: the closing check's self-test failed. Nothing was sent to any device.")
 
 
-def not_in_4k(f):
+def not_in_4k(f, steps=()):
     """What to say when everything is in place but the camera was in none of the open gate's modes when the closing dump was made."""
+    if is_s35(steps):
+        return ["Everything is in place, but the camera was NOT IN AN APS-C / SUPER 35 4K MOVIE MODE since then, so this shows nothing about it yet.",
+                ">>> Set %s to On." % a1_run.CROP_MENU]
     if a1_run.crop(f) == "movie":
         return ["Everything is in place, but the camera was in its APS-C / SUPER 35 CROP (see above), so this does not show the open gate yet.",
                 ">>> Set %s to Off." % a1_run.CROP_MENU]
@@ -550,9 +611,9 @@ def movie_session(steps):
             say(what_it_says.NOT_FINISHED)
             return None
         state, answer = closing_answer(f, steps)
-        if state != "in place" or saw_4k_movie(f):
+        if state != "in place" or saw_4k_movie(f, steps):
             break
-        for ln in not_in_4k(f):
+        for ln in not_in_4k(f, steps):
             say(ln)
         if tries_left:
             say(">>> Unplug the cable, set %s," % movie_setting(steps))
@@ -566,12 +627,13 @@ def movie_session(steps):
     for ln in only_24p(f, steps):
         say(ln)
     decoded = f.get("decoded") or {}
-    w = (decoded.get("design_mode_windows") or {}).get("0x8c0")
-    if w:
-        say("The 4K 24p mode's stored record programs a %d-row window, band row %d (%s; stock 2430 rows from band row 222)." % (w["height"], w["band_row"], w["state"]))
-    mc = decoded.get("matrix_column_2_window_cells")
-    if mc:
-        say("The sensor set-up of the 4K modes: %s (%s)." % (a1_run.window_text(mc["cells"]), mc["state"]))
+    if not is_s35(steps):
+        w = (decoded.get("design_mode_windows") or {}).get("0x8c0")
+        if w:
+            say("The 4K 24p mode's stored record programs a %d-row window, band row %d (%s; stock 2430 rows from band row 222)." % (w["height"], w["band_row"], w["state"]))
+        mc = decoded.get("matrix_column_2_window_cells")
+        if mc:
+            say("The sensor set-up of the 4K modes: %s (%s)." % (a1_run.window_text(mc["cells"]), mc["state"]))
     panel = (decoded.get("display") or {}).get("panel_types")
     if panel:
         say("The rear panel reports type %d (%s), the viewfinder type %d (%s)." % (panel["rear"], panel["rear_aspect"], panel["evf"], panel["evf_aspect"]))
@@ -602,6 +664,8 @@ def plan(a):
         steps = tuple(k for k in steps if k not in ("I19", "J19", "J20"))
     if a.real_rows:
         steps = tuple({"L5": "R5", "L6": "R6"}.get(k, k) for k in steps)
+    if a.s35:
+        steps = tuple({"L5": "Z5", "L6": "Z6", "T5": "Y5", "T6": "Y6"}.get(k, k) for k in steps)
     scr, scr_back = STEPS["screen"], STEPS["screen-putback"]
     if a.panel_3x2:
         scr, scr_back = ("S16", "W16", "C19"), ("C20", "W17", "S17")
@@ -736,6 +800,7 @@ def main():
     ap.add_argument("--no-meta", action="store_true", help="with apply: the encoder step without the MP4 header heights (N19); the headers keep saying 3840x2160")
     ap.add_argument("--no-si", action="store_true", help="with apply or putback: without the XAVC S-I 4K step (I19 or J19 / J20)")
     ap.add_argument("--real-rows", action="store_true", help="with apply or putback: the real-rows sensor step (R5 / R6) instead of L5 / L6")
+    ap.add_argument("--s35", action="store_true", help="with apply, putback, test5 or putback-test5: Super 35 prototype sensor steps (Z5/Z6 for s35ogh2880_a1_v2, Y5/Y6 for s35t5_a1_v1; OFFLINE-EMULATED ONLY; avoid 59.94p/50p)")
     ap.add_argument("--rate30", action="store_true", help="with apply: the encoder steps with 29.97p (30p) as well (M19 for L19, J19 for I19); the put back is the same either way")
     ap.add_argument("--rate60", action="store_true", help="with apply: --rate30, and one more encoder step for 59.94p and 50p (H19); the put back is the same either way")
     ap.add_argument("--panel-3x2", action="store_true", help="with apply, putback, screen or screen-putback: also the 3:2-panel screen words (W16 / W17); only if a dump read rear panel type 3")
@@ -749,6 +814,12 @@ def main():
         raise SystemExit("--no-screen and --no-si go with apply or putback. Nothing was sent.")
     if a.real_rows and not whole:
         raise SystemExit("--real-rows goes with apply or putback. Nothing was sent.")
+    if a.s35 and a.what not in ("apply", "putback", "test5", "putback-test5"):
+        raise SystemExit("--s35 goes with apply, putback, test5 or putback-test5. Nothing was sent.")
+    if a.s35 and a.real_rows:
+        raise SystemExit("--s35 already uses the Path B 4320x2880 real-rows sensor step (Z5 / Z6). Nothing was sent.")
+    if a.s35 and a.rate60:
+        raise SystemExit("--s35 and --rate60 do not go together: mode 0x821 is shared with 59.94p and 50p, which are not supported in the S35 prototype. Nothing was sent.")
     if a.no_meta and a.what != "apply":
         raise SystemExit("--no-meta goes with apply (the put back puts back every encoder version). Nothing was sent.")
     rate = "--rate60" if a.rate60 else "--rate30"
@@ -808,10 +879,19 @@ def main():
             say("THIS SENSOR STEP HAS NOT RUN ON AN A1 YET. On an A1 II an earlier test 7 did: no blue cast, but bands of its own every 30 rows, because")
             say("  it moved the picture by 224 rows. This one moves it by 120. It was checked against the A1's own firmware in emulation only.")
         elif a.what != "screen":
-            if a.what == "apply" and not a.real_rows:
+            if a.what == "apply" and not a.real_rows and not a.s35:
                 say("THIS OPEN GATE HAS RECORDED: two A1s made clean 3:2 clips with it on 28 and 29 December 2026 (kits 0.13 and 0.14, XAVC HS 4K 23.98p), without a restart,")
                 say("  the longest two minutes, with AF-C. An A1 II has done more with the same values: a take of 3 minutes in XAVC S-I 4K, and a clip with SteadyShot on. Still open")
                 say("  on an A1: whether AF-C stays on the subject, SteadyShot, 25p, long takes, and playback in the camera. Please tell us what you find.")
+            elif a.s35 and a.what == "test5":
+                say("THIS SUPER 35 DIAGNOSTIC STEP (Y5 / s35t5_a1_v1) HAS NOT RUN ON AN A1 YET (OFFLINE-EMULATED ONLY).")
+                say("  3840-row S35 readout with stock 5784x3264 -> 4336x2438 -> 3840x2160 stage shifted +600 rows down (lead=8, by=956, A=1037, B=969, stock AF row 1399, stock 1/1).")
+                say("  Set %s to ON. WARNING: DO NOT select 59.94p or 50p! Mode 0x821 is shared and unsupported." % a1_run.CROP_MENU)
+            elif a.s35:
+                say("THIS SUPER 35 SENSOR STEP (Z5 / s35ogh2880_a1_v2) HAS NOT RUN ON AN A1 YET (OFFLINE-EMULATED ONLY).")
+                say("  Path B 4320x2880 -> 3840x2560 (lead=8, by=956, A=1037, B=969, stock AF row 1399, +6/+7=27/32). Checked in emulation only.")
+                say("  Because Z5 writes +6/+7=27/32 into stored records, on a PAL camera apply with %s (4K 25p, %s ON) and stay on Movie." % (ON_MOVIE, a1_run.CROP_MENU))
+                say("  WARNING: DO NOT select 59.94p or 50p! Mode 0x821 is shared across 29.97p and 59.94p/50p, and this prototype omits H19 and any 0xa17156 hook.")
             elif a.what == "apply":
                 say("THIS SENSOR STEP HAS NOT RUN ON A CAMERA IN THIS FORM YET. The one of kit 0.14 recorded for six seconds on an A1, without a restart (30 December 2026), but it had")
                 say("  a fault: the A1's own resize code, run on a PC, takes only the middle 2,430 of its 2,880 rows for the file, so the picture is 1.185 times too tall. This one is")
@@ -846,9 +926,13 @@ def main():
             say("You need a clip to compare with: the camera on a TRIPOD, manual focus, and a short STOCK clip of the scene (XAVC HS 4K 23.98p, or")
             say("  XAVC S 4K 25p on a PAL camera). Record it BEFORE the cold boot below, and do not move the camera or the lens afterwards.")
         say("SteadyShot: set it to OFF (and say so in your report if you also try Active).")
-        say("The APS-C / SUPER 35 CROP: set %s to OFF. The open gate is for the full frame" % a1_run.CROP_MENU)
-        say("  only: in the crop the clip is the normal 16:9 picture, stretched. On Auto, an APS-C lens switches the crop on by itself.")
-        if a.what == "apply":
+        if a.s35:
+            say("The APS-C / SUPER 35 CROP: set %s to ON. This prototype patches only Super 35 modes 0x8c1 (23.98p/25p) and 0x821 (29.97p)." % a1_run.CROP_MENU)
+            say("  Do NOT switch to 59.94p or 50p while this is applied.")
+        else:
+            say("The APS-C / SUPER 35 CROP: set %s to OFF. The open gate is for the full frame" % a1_run.CROP_MENU)
+            say("  only: in the crop the clip is the normal 16:9 picture, stretched. On Auto, an APS-C lens switches the crop on by itself.")
+        if a.what == "apply" and not a.s35:
             say()
             for line in freeze_warning(a):
                 say(line)
@@ -933,11 +1017,24 @@ def main():
             raise SystemExit(3)
         say()
         if a.what in TESTS:
-            say("While the test is applied use only 4K at 23.98p (25p on a PAL camera), full frame. Then go back to stock: %s_putback, or battery out" % a.what)
-            say("  for 10 seconds. Please send the newest folders in camera_private, with one frame each of the stock clip and the test clip.")
+            if a.s35:
+                say("While the S35 test is applied keep %s set to ON and use only 4K at 23.98p (mode 0x8c1; 25p on a PAL camera). Do NOT use 59.94p/50p." % a1_run.CROP_MENU)
+                say("  Then go back to stock: s35_test5_putback, or battery out for 10 seconds. Please send the newest folders in camera_private, with one frame each of the stock clip and the test clip.")
+            else:
+                say("While the test is applied use only 4K at 23.98p (25p on a PAL camera), full frame. Then go back to stock: %s_putback, or battery out" % a.what)
+                say("  for 10 seconds. Please send the newest folders in camera_private, with one frame each of the stock clip and the test clip.")
         else:
             if a.what == "screen":
                 say("These are only the screen steps. Record in what your open gate sets up (its last lines named the frame rates and formats): any other can freeze the camera.")
+            elif a.s35:
+                if a.rate30:
+                    say("While this S35 prototype is applied, keep %s set to ON. Start with 24p (23.98p, mode 0x8c1) in XAVC HS 4K, XAVC S 4K or XAVC S-I 4K" % a1_run.CROP_MENU)
+                    say("  (or 25p on a PAL camera in XAVC S 4K or XAVC S-I 4K), then try 30p (29.97p, mode 0x821) in XAVC S 4K or XAVC S-I 4K.")
+                    say("  Do NOT use 59.94p or 50p (mode 0x821 is shared and unsupported), 8K, 120p, S&Q, or Proxy Recording.")
+                else:
+                    say("While this S35 prototype is applied, keep %s set to ON. Use only 24p (23.98p, mode 0x8c1) in XAVC HS 4K, XAVC S 4K or XAVC S-I 4K," % a1_run.CROP_MENU)
+                    say("  or 25p on a PAL camera in XAVC S 4K or XAVC S-I 4K. Do NOT use 30p (encoder not set up), 59.94p or 50p (shared 0x821, unsupported),")
+                    say("  8K, 120p, S&Q, or Proxy Recording.")
             else:
                 for line in record_in(a):
                     say(line)

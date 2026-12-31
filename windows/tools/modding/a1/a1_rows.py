@@ -67,7 +67,7 @@ BINNING = {0x12: 1, 0x14: 2, 0x17: 3}                  # the movie sensor modes:
 AF_ROWS = {0x12: (4, 14), 0x14: (4, 14), 0x17: (4, 28), 0x02: (2, 14), 0x04: (2, 14), 0x06: (2, 14), 0x21: (2, -1)}   # stream-1 [13] = k x n + c
 # autofocus layouts (ZafSgcTable) by drive mode: the 4K modes' and 0x5020's; the A1 has one per mode, the A1 II two (0x2b0 bytes each)
 LAYOUTS = {"a1m2_400": {"4K": (0xE18E14, 0xE190C4), 0x5020: (0xE1B914, 0xE1BBC4), "size": 0x2B0},
-           "a1_400": {"4K": (0xC21E54,), 0x5020: (0xC23444,), "size": 0x270}}
+           "a1_400": {"4K": (0xC21E54,), "S35": (0xC220C4, 0xC22334), 0x5020: (0xC23444,), "size": 0x270}}
 LAY_LAST, LAY_INDEX = 0xB4, 0x64                        # last row the autofocus stage waits for; which input interface it uses
 SHARED = ((0x274, 0x88, 17), (0x2B8, 0xCC, 7), (0x2D4, 0xE8, 7))      # record offset, layout offset, 32-bit words: the shared input interface
 STEP, PHASE = 8, {0x12: 5, 0x14: 7, 0x17: 7}            # the picture window's start, physical rows: PHASE mod STEP per movie sensor mode
@@ -261,7 +261,7 @@ def leftovers(G, sites, mode=0x8C0):
     im = Image(G, sites)
     f = frame_facts(im, mode)
     pair = G.PAIRS[next(p for p, modes in G.USES.items() if mode in modes)]
-    if im.window(im.column(G.ids().index(mode)))["mode"] != 0x14 or any(im.u16(a + 0x2B6) != f["autofocus + black + lead"] for a in pair.values()):
+    if im.window(im.column(G.ids().index(mode)))["mode"] not in (0x12, 0x14) or any(im.u16(a + 0x2B6) != f["autofocus + black + lead"] for a in pair.values()):
         return None
     out, stock = [], Image(G)
     f0 = frame_facts(stock, mode)
@@ -292,7 +292,7 @@ def rows_of(G, sites, mode=0x8C0):
     k, c0 = AF_ROWS[w["mode"]]
     af = s1[9] + k * w["n"] + c0 + s1[15]                                                   # the sensor's own count, from n
     if w["on"]:
-        assert w["mode"] == 0x14, w                                                         # 4 B - 2 is known for the movie modes only
+        assert w["mode"] in BINNING, w                                                      # 4 B - 2 is known for the movie modes only
         pic = 4 * w["B"] - 2
     else:                                                                                   # the fixed band of that column in the stock tables
         stock = Image(G)
@@ -302,7 +302,7 @@ def rows_of(G, sites, mode=0x8C0):
         pic = sum(bands.pop()[1:])
     pair = next(p for p, modes in G.USES.items() if mode in modes)
     recs = [G.PAIRS[pair][h] for h in "LR"]
-    lays = LAYOUTS[G.BUILD]["4K"]
+    lays = LAYOUTS[G.BUILD]["S35"] if w["mode"] == 0x12 else LAYOUTS[G.BUILD]["4K"]
     out = {"window": w, "autofocus_rows": af, "sent": af + s0[10] + pic, "tables_count": s1[9] + s1[13] + s1[15] + sum(s0[10:16]),
            "picture_stage_waits_for": max(im.u16(r + 0x2A0) for r in recs) + 1, "autofocus_stage_waits_for": max(im.u16(a + LAY_LAST) for a in lays) + 1,
            "autofocus_rows_in_record": im.u16(recs[0] + 0x290), "picture_starts_at": im.u16(recs[0] + 0x2B6),
@@ -313,7 +313,8 @@ def rows_of(G, sites, mode=0x8C0):
         stock, b = Image(G), BINNING[w["mode"]]
         j = next(j for j in range(G.NMODES) if stock.column(j) == c)
         lc, lead = stock.row(G.LC, j)[4], stock.row(G.S0, j)[11]
-        first = w["A"] + 4 if w["on"] else lc - b * lead                                    # physical; as in check_stock
+        gap = 1 if w["mode"] == 0x12 else 4
+        first = w["A"] + gap if w["on"] else lc - b * lead                                  # physical; as in check_stock
         base = lc - b * stock.row(G.CROP, j)[3]
         off, rest = divmod(first - base + b * (out["picture_starts_at"] - out["picture_rows_start_at"]) - b * im.u16(recs[0] + MAP_ROW), b)
         assert rest == 0
@@ -343,7 +344,8 @@ def outside(r):
     w = r["window"]
     if not w["on"]:
         return []
-    last = w["A"] + 2 * 4 * w["B"] - 1                                                      # 4 B rows of 2 physical ones: rows sent + 2
+    b = BINNING[w["mode"]]
+    last = w["A"] + b * 4 * w["B"] - 1                                                      # 4 B rows of b physical ones: rows sent + 2
     return [f"the picture window covers physical rows {w['A']} to {last}, Sony's own modes {SONY_ROWS[0]} to {SONY_ROWS[1]}"] if w["A"] < SONY_ROWS[0] or last > SONY_ROWS[1] else []
 
 
