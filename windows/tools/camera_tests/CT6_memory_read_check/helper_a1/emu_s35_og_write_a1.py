@@ -15,6 +15,7 @@ Usage:
   (or set FW_ROOT in the environment)
 """
 import argparse
+import hashlib
 import json
 import os
 import struct
@@ -25,6 +26,8 @@ from unicorn import UC_ARCH_ARM64, UC_HOOK_CODE, UC_HOOK_INTR, UC_MODE_ARM, UC_P
 from unicorn import arm64_const as R
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+import a1_run  # noqa: E402
 DES = HERE.parents[2] / "modding/designs"
 TARGETS = (
     ("s35ogh2880_a1_v3", "Z5", "Z6", 14),
@@ -421,18 +424,45 @@ def run_target(image, name, apply_step, putback_step, want_sites, check):
 
     def run_one(so, mem, al, lose=None):
         r = WriteRun(so, mem, al, lose=lose).go()
-        txt = r.writes.get(RESULT_PATH, b"").decode("utf8", "replace")
-        return r, txt
+        raw = r.writes.get(RESULT_PATH, b"")
+        txt = raw.decode("utf8", "replace")
+        return r, raw, txt
+
+    def check_a1_run_parse(step, raw, label):
+        old_which = a1_run.WHICH
+        try:
+            a1_run.WHICH = step
+            parsed = a1_run.write_result(raw)["s3"]
+        finally:
+            a1_run.WHICH = old_which
+        check(
+            parsed["ok"] is True
+            and parsed["outcome"] == "DONE"
+            and parsed["build"] == d["build_id"] == a1_run.STEP_BUILD.get(step)
+            and parsed["build_problem"] is None,
+            f"{step} a1_run.write_result ({label}): ok=True, outcome=DONE, build={parsed['build']} matches STEP_BUILD, no build_problem",
+        )
 
     allowed_syscalls = {NR_openat, NR_close, NR_getdents64, NR_read, NR_write, NR_geteuid, NR_munmap, NR_mmap}
     print(f"\n=== OFFLINE-EMULATED ONLY: {name} ({apply_step}/{putback_step}, build {d['build_id']}) ===")
+
+    check(
+        hashlib.sha256(so_apply).hexdigest() == a1_run.WRITE_STEPS[apply_step][1]
+        and hashlib.sha256(so_putback).hexdigest() == a1_run.WRITE_STEPS[putback_step][1],
+        f"{apply_step}/{putback_step} .so SHA-256 matches a1_run.WRITE_STEPS",
+    )
+    check(
+        a1_run.STEP_BUILD.get(apply_step) == d["build_id"]
+        and a1_run.STEP_BUILD.get(putback_step) == d["build_id"],
+        f"{apply_step}/{putback_step} a1_run.STEP_BUILD matches design build_id {d['build_id']}",
+    )
 
     for system in ("ntsc", "pal"):
         al = allowed_for(system)
         mem = camera(system)
         before = mem.snapshot()
         label = "NTSC (60 Hz)" if system == "ntsc" else "PAL (50 Hz)"
-        r, t = run_one(so_apply, mem, al)
+        r, raw, t = run_one(so_apply, mem, al)
         check(
             not r.bad
             and r.syscalls <= allowed_syscalls
@@ -443,71 +473,73 @@ def run_target(image, name, apply_step, putback_step, want_sites, check):
             and changed_only(mem, before, al),
             f"{apply_step} apply ({system}): all {nsites + nrecs} sites match, build_id verified, nothing else changed ({r.n_writes} line writes)",
         )
-        r, t = run_one(so_apply, mem, al)
+        check_a1_run_parse(apply_step, raw, system)
+        r, _, t = run_one(so_apply, mem, al)
         check(not r.bad and "NOTHING TO DO" in t and r.n_writes == 0, f"{apply_step} idempotent ({system}): NOTHING TO DO, 0 writes")
-        r, t = run_one(so_putback, mem, al)
+        r, raw, t = run_one(so_putback, mem, al)
         check(
             not r.bad and "(put back)" in t and "DONE" in t and state(mem, system) == "stock" and changed_only(mem, before, {}),
             f"{putback_step} putback ({system}): byte-for-byte stock restoration ({r.n_writes} line writes)",
         )
-        r, t = run_one(so_putback, mem, al)
+        check_a1_run_parse(putback_step, raw, system)
+        r, _, t = run_one(so_putback, mem, al)
         check(not r.bad and "NOTHING TO DO" in t and r.n_writes == 0, f"{putback_step} on stock ({system}): NOTHING TO DO, 0 writes")
 
     al_both = {**allowed_for("ntsc"), **allowed_for("pal")}
     mem = camera("ntsc", mixed="pal")
     before = mem.snapshot()
-    r, t = run_one(so_apply, mem, al_both)
+    r, _, t = run_one(so_apply, mem, al_both)
     check(not r.bad and r.n_writes == 0 and "hold neither timing variant" in t and changed_only(mem, before, {}), f"{apply_step} mixed NTSC/PAL records: refused, 0 writes")
 
     al_n = allowed_for("ntsc")
     mem = camera()
     geo_site = next(int(p["addr"], 16) for p in d["patches"] if "geometry table" in p["note"])
     mem.write(geo_site + 2, b"\x55")
-    r, t = run_one(so_apply, mem, al_n)
+    r, _, t = run_one(so_apply, mem, al_n)
     check(not r.bad and r.n_writes == 0 and "holds neither the stock nor the new bytes; nothing is written" in t, f"{apply_step} foreign table byte (GEO): refused, 0 writes")
 
     mem = camera()
     zaf_site = next(int(p["addr"], 16) for p in d["patches"] if "ZafSgcTable 0x8c1" in p["note"] and "+0xb4" in p["note"])
     mem.write(zaf_site, b"\x55")
-    r, t = run_one(so_apply, mem, al_n)
+    r, _, t = run_one(so_apply, mem, al_n)
     check(not r.bad and r.n_writes == 0 and "holds neither the stock nor the new bytes; nothing is written" in t, f"{apply_step} foreign ZafSgcTable byte (0x8c1 +0xb4): refused, 0 writes")
 
     mem = camera()
     mcell = next(int(p["addr"], 16) for p in d["patches"] if "shadow +0xc" in p["note"])
     mem.write(mcell, b"\x99")
-    r, t = run_one(so_apply, mem, al_n)
+    r, _, t = run_one(so_apply, mem, al_n)
     check(not r.bad and r.n_writes == 0 and "holds neither the stock nor the new bytes; nothing is written" in t, f"{apply_step} foreign matrix cell (+0xc): refused, 0 writes")
 
     mem = camera()
     a8c1 = recs["ntsc"][0x8C1][0]
     mem.write(a8c1 + 0x62, b"\x00\x10")
-    r, t = run_one(so_apply, mem, al_n)
+    r, _, t = run_one(so_apply, mem, al_n)
     check(not r.bad and r.n_writes == 0 and "hold neither timing variant" in t, f"{apply_step} foreign stored record (0x8c1 +0x62): refused, 0 writes")
 
     mem = camera()
     mem.write(IMAGER, bytes(4))
-    r, t = run_one(so_apply, mem, al_n)
+    r, _, t = run_one(so_apply, mem, al_n)
     check(not r.bad and r.n_writes == 0 and "a stored record was not found" in t, f"{apply_step} null IMAGER pointer: refused, 0 writes")
 
     mem = camera()
     mem.write(CTRL + CTRL_DRVPARAM, bytes(4))
-    r, t = run_one(so_apply, mem, al_n)
+    r, _, t = run_one(so_apply, mem, al_n)
     check(not r.bad and r.n_writes == 0 and "a stored record was not found" in t, f"{apply_step} null CTRL+0x684 pointer: refused, 0 writes")
 
     mem = camera()
     mem.write(OBJ + 0x10, bytes(4))
-    r, t = run_one(so_apply, mem, al_n)
+    r, _, t = run_one(so_apply, mem, al_n)
     check(not r.bad and r.n_writes == 0 and "a stored record was not found" in t, f"{apply_step} null records pointer: refused, 0 writes")
 
     mem = camera()
     mem.write(IDS + 4 * 13, struct.pack("<I", 0x9999))
-    r, t = run_one(so_apply, mem, al_n)
+    r, _, t = run_one(so_apply, mem, al_n)
     check(not r.bad and r.n_writes == 0 and "a stored record was not found" in t, f"{apply_step} missing mode 0x8c1 in ID table: refused, 0 writes")
 
     for lose in (1, 5, 9, 12, 14, nsites + nrecs):
         mem = camera()
         before = mem.snapshot()
-        r, t = run_one(so_apply, mem, al_n, lose=lose)
+        r, _, t = run_one(so_apply, mem, al_n, lose=lose)
         check(
             not r.bad and "NOT DONE: a step failed; every site this run touched was put back" in t and state(mem, "ntsc") == "stock" and changed_only(mem, before, {}),
             f"{apply_step} lost line write #{lose}: NOT DONE, every site restored to stock",

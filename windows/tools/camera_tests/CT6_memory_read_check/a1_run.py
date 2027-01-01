@@ -212,7 +212,7 @@ LEVELS.update({k: {"L": 200, "S": 300, "C": 400, "N": 500, "I": 700, "R": 800, "
 # does not count as done.
 STEP_BUILD = {"L5": "6c2685449da33981b50a127941d4cd51", "R5": "db05182560cce22905d0e68d598ea7e4", "T5": "dae5995b1417a1423377a6c87ce8aea3",
               "P16": "063d87d3f859ca23b05d8a6434b68782", "M19": "ea6d4e4fc0dd36b9350d86b7003d8f7e", "J19": "0992ace09baffb43f69d07afca2975b9",
-              "H19": "ea4fa046330c098167a53699da0501b0", "Z5": "907f1014a930604733e9bcc15f42dcd8", "Y5": "9572aa1ab11403a48d30c217e597e1cc"}
+              "H19": "ea4fa046330c098167a53699da0501b0", "Z5": "91dee13b3b905fb462726e3ed0ace4a1", "Y5": "a50dc40b084aee5363712df8b5fb6fec"}
 STEP_BUILD.update({"L6": STEP_BUILD["L5"], "R6": STEP_BUILD["R5"], "T6": STEP_BUILD["T5"], "P17": STEP_BUILD["P16"], "M20": STEP_BUILD["M19"], "J20": STEP_BUILD["J19"], "H20": STEP_BUILD["H19"], "Z6": STEP_BUILD["Z5"], "Y6": STEP_BUILD["Y5"]})
 WHICH = "check"
 DESIGN_MODES = ("0x820", "0x2820", "0x8c0", "0x28c0")
@@ -815,7 +815,8 @@ def selftest(lib):
         check(any_left(g, ["L5", "L16", "L19", "S16", "C19"]) is False and any_left(g, ["S16", "C19"]) is True and what_it_says.verdict(g, SAYS) == "mixed",
               "after a sleep and a press of C3 the screen's places are no sign that the open gate has stayed in place")
         check(all(kit_design(DESIGNS[k])["build_id"] == STEP_BUILD[k] for k in STEP_BUILD if k in DESIGNS) and kit_design("ogfilesi2560_a1_v2")["build_id"] == STEP_BUILD["J19"]
-              and kit_design("ogfile2560r60_a1_v1")["build_id"] == STEP_BUILD["H19"],
+              and kit_design("ogfile2560r60_a1_v1")["build_id"] == STEP_BUILD["H19"]
+              and kit_design("s35ogh2880_a1_v3")["build_id"] == STEP_BUILD["Z5"] and kit_design("s35t5_a1_v2")["build_id"] == STEP_BUILD["Y5"],
               "the design files that the last lines compare with are those of the steps in this kit (build ids)")
         since = lambda state, crashes=0, **more: "\n".join(since_then({"restart": dict(more, state=state), "decoded": {"kept_log": {"crash_records": [{}] * crashes}}}) or ())
         check("BY ITSELF (" in since("restarted", 1) and "crash record below" in since("restarted", 1) and "clears the crash record" in since("restarted", switched_since=True)
