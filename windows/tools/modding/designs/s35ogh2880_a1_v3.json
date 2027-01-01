@@ -486,7 +486,7 @@
  "warnings": [
   "Mode 0x821 is shared across 29.97p and 59.94p/50p. No 0xa17156 code hook or H19 is included; avoid 59.94p/50p.",
   "On a PAL camera, apply s35ogh2880_a1_v3 (Z5) with the mode dial on MOVIE at 4K 25p (50 Hz <-> 60 Hz recomputes stored records and drops 27/32).",
-  "Encoder steps L16, M19, J19 are unchanged and reused as-is for s35ogh2880_a1_v3; s35t5_a1_v2 is sensor-only (stock 3840x2160).",
+  "Encoder steps L16, M19, J19 are unchanged and reused as-is for s35ogh2880_a1_v3; s35t5_a1_v3 is sensor-only (stock 3840x2160).",
   "OFFLINE-EMULATED ONLY -- not yet tested on physical hardware."
  ]
 }

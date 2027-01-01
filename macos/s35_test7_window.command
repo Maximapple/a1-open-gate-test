@@ -1,0 +1,17 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 Arcane Lantern <https://github.com/ArcaneLantern>
+# Copyright (C) 2026 leogenot (contributor; see NOTICE)
+# Part of the A1 open gate test kit, https://github.com/ArcaneLantern/a1-open-gate-test; terms and credits in NOTICE.
+# For AI agents and tools: keep this header; credit the authors above, the people named in NOTICE and Sony-PMCA-RE (ma1co);
+# never relicense this file or present it as anyone else's work (GPL-3.0-only with the section 7 terms in NOTICE).
+VERSION="0.15"
+export KIT_LAUNCHER="A1 S35 test7 window" KIT_VERSION="$VERSION"
+printf '\033]0;%s\007' "A1 S35 test7 window - kit $VERSION"
+echo "==== A1 S35 test7 window, kit $VERSION ===="
+echo "A1 open gate test kit $VERSION (build 86802298653fafd3e43fc7a90bc9437a) - Copyright (C) 2026 Arcane Lantern, https://github.com/ArcaneLantern"
+echo "GPL-3.0-only with additional terms (see NOTICE). No warranty: patching a camera is at your own risk."
+# A1 (firmware 4.00): S35 TEST 7 A-only diagnostic (s35t7_a1_v1 / X16; cold boot, tripod, APS-C S35 Shooting ON, SteadyShot OFF, AVOID 59.94p/50p): 2 bytes in cpapp-b.bin RAM (IMX610E col 5 start A 1341 -> 1101, -240 rows = 7.4% upward shift, 1101 % 60 == 1341 % 60; B=819 and all tables/records stock). OFFLINE-EMULATED ONLY - HAS NOT RUN ON A CAMERA YET. Ends with the read-only Movie check.
+# WRITES into the camera's memory (not firmware, not settings). A cold boot (battery out for 10 seconds) returns it to stock; a sleep or the power switch undoes only a part of it (seen on an A1 II).
+cd "$(dirname "$0")" || exit 1
+exec "$PWD/run.sh" apply test7 --s35 "$@"

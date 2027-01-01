@@ -204,7 +204,7 @@ S35_AT_24P = ("0x8c1",)
 
 
 def is_s35(steps):
-    return bool(set(steps) & {"Z5", "Y5"})
+    return bool(set(steps) & {"Z5", "Y5", "X16"})
 
 
 def say(text=""):
@@ -504,7 +504,7 @@ def closing_selftest(steps):
     if not seen:
         good_ok = good[0] == "in place" and good[1].startswith("NO RESTART.") and "!!!" not in good[1]
     elif s35:
-        good_ok = good[0] == "in place" and good[1].startswith("NO RESTART. Everything that this dump checks is still in place: ") and "S35 sensor steps (Z5, Y5)" in good[1] and "!!!" not in good[1]
+        good_ok = good[0] == "in place" and good[1].startswith("NO RESTART. Everything that this dump checks is still in place: ") and "S35 sensor steps (Z5, Y5, X16)" in good[1] and "!!!" not in good[1]
     else:
         good_ok = good[0] == "in place" and good[1].startswith("NO RESTART. Everything is still in place: ") and "!!!" not in good[1]
     cases = [(good_ok, "every place holds its value and no restart: in place")]
@@ -665,7 +665,7 @@ def plan(a):
     if a.real_rows:
         steps = tuple({"L5": "R5", "L6": "R6"}.get(k, k) for k in steps)
     if a.s35:
-        steps = tuple({"L5": "Z5", "L6": "Z6", "T5": "Y5", "T6": "Y6"}.get(k, k) for k in steps)
+        steps = tuple({"L5": "Z5", "L6": "Z6", "T5": "Y5", "T6": "Y6", "P16": "X16", "P17": "X17"}.get(k, k) for k in steps)
     scr, scr_back = STEPS["screen"], STEPS["screen-putback"]
     if a.panel_3x2:
         scr, scr_back = ("S16", "W16", "C19"), ("C20", "W17", "S17")
@@ -800,7 +800,7 @@ def main():
     ap.add_argument("--no-meta", action="store_true", help="with apply: the encoder step without the MP4 header heights (N19); the headers keep saying 3840x2160")
     ap.add_argument("--no-si", action="store_true", help="with apply or putback: without the XAVC S-I 4K step (I19 or J19 / J20)")
     ap.add_argument("--real-rows", action="store_true", help="with apply or putback: the real-rows sensor step (R5 / R6) instead of L5 / L6")
-    ap.add_argument("--s35", action="store_true", help="with apply, putback, test5 or putback-test5: Super 35 prototype sensor steps (Z5/Z6 for s35ogh2880_a1_v3, Y5/Y6 for s35t5_a1_v2; OFFLINE-EMULATED ONLY; avoid 59.94p/50p)")
+    ap.add_argument("--s35", action="store_true", help="with apply, putback, test5, putback-test5, test7 or putback-test7: Super 35 prototype sensor steps (Z5/Z6 for s35ogh2880_a1_v3, Y5/Y6 for s35t5_a1_v3, X16/X17 for s35t7_a1_v1; OFFLINE-EMULATED ONLY; avoid 59.94p/50p)")
     ap.add_argument("--rate30", action="store_true", help="with apply: the encoder steps with 29.97p (30p) as well (M19 for L19, J19 for I19); the put back is the same either way")
     ap.add_argument("--rate60", action="store_true", help="with apply: --rate30, and one more encoder step for 59.94p and 50p (H19); the put back is the same either way")
     ap.add_argument("--panel-3x2", action="store_true", help="with apply, putback, screen or screen-putback: also the 3:2-panel screen words (W16 / W17); only if a dump read rear panel type 3")
@@ -814,8 +814,8 @@ def main():
         raise SystemExit("--no-screen and --no-si go with apply or putback. Nothing was sent.")
     if a.real_rows and not whole:
         raise SystemExit("--real-rows goes with apply or putback. Nothing was sent.")
-    if a.s35 and a.what not in ("apply", "putback", "test5", "putback-test5"):
-        raise SystemExit("--s35 goes with apply, putback, test5 or putback-test5. Nothing was sent.")
+    if a.s35 and a.what not in ("apply", "putback", "test5", "putback-test5", "test7", "putback-test7"):
+        raise SystemExit("--s35 goes with apply, putback, test5, putback-test5, test7 or putback-test7. Nothing was sent.")
     if a.s35 and a.real_rows:
         raise SystemExit("--s35 already uses the Path B 4320x2880 real-rows sensor step (Z5 / Z6). Nothing was sent.")
     if a.s35 and a.rate60:
@@ -875,7 +875,7 @@ def main():
     say()
     say("This WRITES into the running camera's memory (not its firmware, not its settings).")
     if applying:
-        if a.what == "test7":
+        if a.what == "test7" and not a.s35:
             say("THIS SENSOR STEP HAS NOT RUN ON AN A1 YET. On an A1 II an earlier test 7 did: no blue cast, but bands of its own every 30 rows, because")
             say("  it moved the picture by 224 rows. This one moves it by 120. It was checked against the A1's own firmware in emulation only.")
         elif a.what != "screen":
@@ -883,9 +883,13 @@ def main():
                 say("THIS OPEN GATE HAS RECORDED: two A1s made clean 3:2 clips with it on 28 and 29 December 2026 (kits 0.13 and 0.14, XAVC HS 4K 23.98p), without a restart,")
                 say("  the longest two minutes, with AF-C. An A1 II has done more with the same values: a take of 3 minutes in XAVC S-I 4K, and a clip with SteadyShot on. Still open")
                 say("  on an A1: whether AF-C stays on the subject, SteadyShot, 25p, long takes, and playback in the camera. Please tell us what you find.")
+            elif a.s35 and a.what == "test7":
+                say("THIS SUPER 35 A-ONLY DIAGNOSTIC STEP (X16 / s35t7_a1_v1) HAS NOT RUN ON AN A1 YET (OFFLINE-EMULATED ONLY).")
+                say("  2 bytes in cpapp-b.bin RAM (IMX610E col 5 start A: 1341 -> 1101, -240 rows = 7.4% upward shift, 1101 % 60 == 1341 % 60; B=819 and all tables/records stock).")
+                say("  Isolates whether start A or B=969 causes the mode-0x12 restart. Set %s to ON. WARNING: DO NOT select 59.94p or 50p!" % a1_run.CROP_MENU)
             elif a.s35 and a.what == "test5":
-                say("THIS SUPER 35 DIAGNOSTIC STEP (Y5 / s35t5_a1_v2) HAS NOT RUN ON AN A1 YET (OFFLINE-EMULATED ONLY).")
-                say("  3840-row S35 readout with stock 5784x3264 -> 4336x2438 -> 3840x2160 stage shifted +600 rows down (lead=8, by=956, A=1037, B=969, stock AF row 1399, ZafSgcTable +0xb4=4344/+0xca=1079, stock 1/1).")
+                say("THIS SUPER 35 DIAGNOSTIC STEP (Y5 / s35t5_a1_v3) HAS NOT RUN ON AN A1 YET (OFFLINE-EMULATED ONLY).")
+                say("  3840-row S35 readout with stock 5784x3264 -> 4336x2438 -> 3840x2160 stage shifted +600 rows down (lead=8, by=956, A=1037, B=969, stock AF row 1399, ZafSgcTable +0xb4=4344, hw[0x1454]>>16 kept at stock 479, stock 1/1).")
                 say("  Set %s to ON. WARNING: DO NOT select 59.94p or 50p! Mode 0x821 is shared and unsupported." % a1_run.CROP_MENU)
             elif a.s35:
                 say("THIS SUPER 35 SENSOR STEP (Z5 / s35ogh2880_a1_v3) HAS NOT RUN ON AN A1 YET (OFFLINE-EMULATED ONLY).")
@@ -975,8 +979,13 @@ def main():
     if applying:
         for line in what_it_says.done_means(steps, a1_run.SAYS, a.what == "screen"):
             say(line)
-    if a.what == "test7":
-        say("test7: only the sensor's picture window is switched on, with as many rows as stock, moved up by 120 rows of the picture.")
+    if a.what == "test7" and a.s35:
+        say("S35 test7 (A-only, X16 / s35t7_a1_v1): only IMX610E col 5 start A changed from 1341 to 1101 (-240 rows; B=819 and all tables/records stock).")
+        say("  Compare the clip you are about to record with your stock S35 clip of the same scene (tripod, same focus):")
+        say("  A) Clean picture framed ~7.4% higher (more scene at top, less at bottom), no restart -> shifting start A alone works in mode 0x12; B=969 is the next suspect.")
+        say("  B) Garbled picture / restart -> shifting start A alone breaks mode 0x12 (readout start/phase limit or fixed-band interaction).")
+        say("  C) Identical stock framing -> start A is ignored in mode 0x12.")
+    elif a.what == "test7":
         say("  Compare the clip you are about to record with your stock clip of the same scene (tripod, same focus):")
         say("  MOVED AND CLEAN: about 5% of the picture height MORE of the scene at the TOP and less at the bottom, as clean as the stock clip")
         say("         -> the window is right. Bands or a colour cast in open_gate_apply's picture then come from the full height, not from the window.")
@@ -1018,8 +1027,9 @@ def main():
         say()
         if a.what in TESTS:
             if a.s35:
+                back = "s35_test7_putback" if a.what == "test7" else "s35_test5_putback"
                 say("While the S35 test is applied keep %s set to ON and use only 4K at 23.98p (mode 0x8c1; 25p on a PAL camera). Do NOT use 59.94p/50p." % a1_run.CROP_MENU)
-                say("  Then go back to stock: s35_test5_putback, or battery out for 10 seconds. Please send the newest folders in camera_private, with one frame each of the stock clip and the test clip.")
+                say("  Then go back to stock: %s, or battery out for 10 seconds. Please send the newest folders in camera_private, with one frame each of the stock clip and the test clip." % back)
             else:
                 say("While the test is applied use only 4K at 23.98p (25p on a PAL camera), full frame. Then go back to stock: %s_putback, or battery out" % a.what)
                 say("  for 10 seconds. Please send the newest folders in camera_private, with one frame each of the stock clip and the test clip.")

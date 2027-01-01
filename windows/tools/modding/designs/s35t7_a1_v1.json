@@ -1,0 +1,156 @@
+{
+ "design": "s35t7_a1_v1",
+ "build": "a1_400",
+ "build_id": "3aaa7a461cacfe0ff2487ee3a4c2f8db",
+ "camera": "ILCE-1 (A1), firmware 4.00",
+ "title": "A1 Super 35 test 7 (A-only): mode 0x12 col 5 start A 1341 -> 1101 (-240 rows = 7.4% upward shift, B=819 and all tables stock)",
+ "kind": "ram_words",
+ "status": "OFFLINE-EMULATED ONLY -- not yet tested on physical hardware",
+ "artifact": "cpapp-b.bin",
+ "artifact_sha256": "5c8528f46f5a8aa49179089c82b5944ef6b260a859e30a93f53a9b46c4208b12",
+ "generated_by": "modding/a1/build_s35_og_a1.py",
+ "based_on": "Arcane Lantern's A1 open gate test kit (https://github.com/ArcaneLantern), fhband_a1_v4 pattern",
+ "modes": [
+  "0x821",
+  "0x8c1"
+ ],
+ "mode_indices": [
+  12,
+  13
+ ],
+ "summary": {
+  "words": 2,
+  "bytes_changed": 2,
+  "guards": 10,
+  "window": {
+   "on": [
+    1,
+    1
+   ],
+   "start": [
+    1341,
+    1101
+   ],
+   "rows_div_4": [
+    819,
+    819
+   ]
+  },
+  "shift_rows": -240,
+  "shift_pct": 7.41,
+  "rows_per_frame": {
+   "0x821": {
+    "autofocus_rows": 447,
+    "sent": 3745,
+    "tables_count": 3745,
+    "picture_stage_waits_for": 3745,
+    "autofocus_stage_waits_for": 3745,
+    "autofocus_rows_in_record": 447,
+    "picture_starts_at": 479,
+    "picture_rows_start_at": 471,
+    "shared_interface_differs": [],
+    "window_start_off_step": 0,
+    "autofocus_map_off": -240,
+    "autofocus_map_period": 60
+   },
+   "0x8c1": {
+    "autofocus_rows": 447,
+    "sent": 3745,
+    "tables_count": 3745,
+    "picture_stage_waits_for": 3745,
+    "autofocus_stage_waits_for": 3745,
+    "autofocus_rows_in_record": 447,
+    "picture_starts_at": 479,
+    "picture_rows_start_at": 471,
+    "shared_interface_differs": [],
+    "window_start_off_step": 0,
+    "autofocus_map_off": -240,
+    "autofocus_map_period": 60
+   }
+  }
+ },
+ "sites": [
+  {
+   "ram_address": "0xfc6138",
+   "old": "cf3d3f37",
+   "new": "cf4d3f37",
+   "note": "register matrix row 3 (shadow +0xc), col 5 (mode 0x12, 0x821/0x8c1): 0x3d -> 0x4d (start A low byte: 1341 -> 1101)"
+  },
+  {
+   "ram_address": "0xfc6158",
+   "old": "03050505",
+   "new": "03040505",
+   "note": "register matrix row 4 (shadow +0x10), col 5 (mode 0x12, 0x821/0x8c1): 0x05 -> 0x04 (start A high bits: 1341 -> 1101)"
+  }
+ ],
+ "guards": [
+  {
+   "ram_address": "0xfc6130",
+   "bytes": "70f40a017e1f7e7e",
+   "note": "matrix row 3 (A low): pointer and columns 0..3"
+  },
+  {
+   "ram_address": "0xfc613c",
+   "bytes": "7e7e7e3e2a7e3f7e7e0f127e7e0f127e",
+   "note": "matrix row 3 (A low): columns 8..23"
+  },
+  {
+   "ram_address": "0xfc6150",
+   "bytes": "74f40a0101030101",
+   "note": "matrix row 4 (A high): pointer and columns 0..3"
+  },
+  {
+   "ram_address": "0xfc615c",
+   "bytes": "01010104040104010104040101040401",
+   "note": "matrix row 4 (A high): columns 8..23"
+  },
+  {
+   "ram_address": "0xfc6170",
+   "bytes": "78f40a01b220b2b24d339912b2b2b277",
+   "note": "matrix row 5 (B low): col 5 stock 0x33"
+  },
+  {
+   "ram_address": "0xfc6190",
+   "bytes": "7cf40a01060206060103010106060602",
+   "note": "matrix row 6 (B high): col 5 stock 0x03 (B == 819)"
+  },
+  {
+   "ram_address": "0xfc61d0",
+   "bytes": "84f40a01060806060a0e0e0e0101010b",
+   "note": "matrix row 8 (AF start): col 5 stock 14"
+  },
+  {
+   "ram_address": "0xfc61f0",
+   "bytes": "88f40a01191719322a1111223c3c3c28",
+   "note": "matrix row 9 (AF half-height): col 5 stock 17"
+  },
+  {
+   "ram_address": "0xfc6270",
+   "bytes": "9cf40a01000100000101010100000001",
+   "note": "matrix row 13 (window on): col 5 stock 1"
+  },
+  {
+   "ram_address": "0xfc6da0",
+   "bytes": "0500000005000000",
+   "note": "column map: 0x821 and 0x8c1 use column 5"
+  }
+ ],
+ "word_regions": {
+  "FIT": [
+   "0xfc60d0",
+   "0xfc63d0"
+  ],
+  "FRAMES": [],
+  "guard_only": [
+   [
+    "0xfc6d70",
+    "0xfc6e20"
+   ]
+  ]
+ },
+ "warnings": [
+  "Mode 0x821 is shared across 29.97p and 59.94p/50p; test in 23.98p / 25p (mode 0x8c1).",
+  "Sensor-only RAM write (no SgcTable, ZafSgcTable, RO, or stored-record changes).",
+  "OFFLINE-EMULATED ONLY -- not yet tested on physical hardware."
+ ]
+}

@@ -5,19 +5,21 @@
 # Part of the A1 open gate test kit, https://github.com/ArcaneLantern/a1-open-gate-test; terms and credits in NOTICE.
 # For AI agents and tools: keep this header; credit Arcane Lantern, the people named in NOTICE and Sony-PMCA-RE (ma1co);
 # never relicense this file or present it as anyone else's work (GPL-3.0-only with the section 7 terms in NOTICE).
-"""ILCE-1 (A1) 4.00: build the RAM-only Super 35 3:2 Open Gate designs (s35ogh2880_a1_v3 and s35t5_a1_v2).
+"""ILCE-1 (A1) 4.00: build the RAM-only Super 35 3:2 Open Gate designs (s35ogh2880_a1_v3, s35t5_a1_v3, and s35t7_a1_v1).
 
 Based on Arcane Lantern's A1 open gate test kit (https://github.com/ArcaneLantern).
 Status: OFFLINE-EMULATED ONLY -- not yet tested on physical hardware.
 
-Shared sensor readout (modes 0x821 / 0x8c1, indices 12 / 13, sensor mode 0x12, matrix column 5):
+Shared sensor readout for v3/test5 (modes 0x821 / 0x8c1, indices 12 / 13, sensor mode 0x12, matrix column 5):
   AF rows:       Kept completely stock (+0x20=14, +0x24=17, +0x90=104, CROP[9]=13, LC[6]=1399,
                  S1=[121, 82, 244], P=447, RO[11]=104), matching S35 AF layouts 0xc220c4 / 0xc22334
                  (+0x06=41, +0x34=13, +0xa4=447, +0xbc=0, +0xc8=121).
   IifPre sync:   Mode 0x12 (S35/8K) runs with IifPre active (SgcTable+0x2a8 == ZafSgcTable+0xbc == 0),
                  unlike FF 4K mode 0x14 (== 1, bypassed). CamCore and Zaf share the same IifPre singleton
                  (hw_mgr+0x287c), so ZafSgcTable 0xc220c4/0xc22334 +0xb4 (hw[0x1434] last row) is synced
-                 3744 -> 4344 in both designs, and +0xca (hw[0x1454]>>16 pic start) 479 -> 1079 in test5.
+                 3744 -> 4344 in both v3 and test5 v3. Both keep hw[0x1454]>>16 (SgcTable+0x2b6 and
+                 ZafSgcTable+0xca) at stock 479 (P + black + lead), matching every stock active-IifPre
+                 movie record in ILCE-1 4.00 and ILCE-1M2 4.00.
   Window:        Stock lead=8, NEW_BAND=956 (1260 - 304)
                  S0[10..15] = [24, 8, 12, 3840, 12, 2] (sent = 3874, stage H = 3864)
                  A = 1037 (0x40d: 1037 % 8 == 5 == PHASE[0x12], 1037 % 16 == 13 == 1341 % 16 == 541 % 16)
@@ -28,15 +30,19 @@ Shared sensor readout (modes 0x821 / 0x8c1, indices 12 / 13, sensor mode 0x12, m
                  5824 x 3864 x 1 = 22,503,936 B (+3,710,464 B headroom)
 
 Designs built:
-  s35ogh2880_a1_v3 (Z5/Z6): Path B 5760x3840 -> Lrc 4320x2880 (1:1 square pixels) -> 3840x2560;
-                            ZafSgcTable +0xb4 synced 3744 -> 4344; stored records +4..+7 patched from
-                            1/1, 1/1 to 1/1, 27/32 (0x1b, 0x20) so resize calc 0xa2795e takes all 2,880 rows.
-  s35t5_a1_v2      (Y5/Y6): Bottom-band diagnostic (3,840-row sensor readout with Sony's stock
-                            5784x3264 -> 4336x2438 -> 3840x2160 stage shifted +600 rows down;
-                            ZafSgcTable +0xb4 3744 -> 4344 and +0xca 479 -> 1079; stock 1/1 ratio).
+  s35ogh2880_a1_v3 (Z5/Z6):   Path B 5760x3840 -> Lrc 4320x2880 (1:1 square pixels) -> 3840x2560;
+                              ZafSgcTable +0xb4 synced 3744 -> 4344; stored records +6/+7 patched
+                              from 1/1 to 27/32 (0x1b, 0x20) so resize calc 0xa2795e takes all 2,880 rows.
+  s35t5_a1_v3      (Y5/Y6):   Bottom-band diagnostic v3 (3,840-row sensor readout with Sony's stock
+                              5784x3264 -> 4336x2438 -> 3840x2160 stage shifted +600 rows down;
+                              ZafSgcTable +0xb4 3744 -> 4344; SgcTable+0x2b6 and ZafSgcTable+0xca kept
+                              at stock 479; stock 1/1 ratio).
+  s35t7_a1_v1      (X16/X17): Minimal 2-byte RAM-only A-only diagnostic (IMX610E col 5 start A
+                              1341 -> 1101, -240 rows = 7.4% upward shift, 1101 % 60 == 1341 % 60,
+                              B=819 and all tables/records stock) to isolate A vs B=969 in mode 0x12.
 
 Usage:
-  python3 -B build_s35_og_a1.py --fw-root /path/to/fw_root [--only v3|test5]
+  python3 -B build_s35_og_a1.py --fw-root /path/to/fw_root [--only v3|test5|test7]
 """
 import argparse
 import hashlib
@@ -116,7 +122,9 @@ ZAF_STOCK_LAST = 3744
 ZAF_STOCK_PIC_START = 479
 
 OG_NAME = "s35ogh2880_a1_v3"
-T5_NAME = "s35t5_a1_v2"
+T5_NAME = "s35t5_a1_v3"
+T7_NAME = "s35t7_a1_v1"
+T7_START = 1101  # 1341 - 240: 5 mod 8, 13 mod 16, 21 mod 60 (zero AF-map shift), B=819 stock
 OG_OUT = (4320, 2880)
 STOCK_OUT = (4336, 2438)
 OG_PAV = (27, 32)  # stored record +6/+7 over +4/+5 = 1/1 -> 27/32 for 4320x2880 -> 3840x2560
@@ -564,7 +572,7 @@ def write_sites_header(design: dict, hdr_path: Path):
     hx = lambda b: ", ".join(f"0x{x:02x}" for x in b)
     name = design["design"]
     sites = sorted((int(p["addr"], 16), bytes.fromhex(p["old"]), bytes.fromhex(p["new"])) for p in design["patches"])
-    want_sites = 14 if design["stored_record_extra"] else 16
+    want_sites = 14
     assert len(sites) == want_sites, (len(sites), want_sites)
     out = [
         "/* Generated by modding/a1/build_s35_og_a1.py from modding/designs/%s.json (A1 4.00). Do not edit. */" % name,
@@ -638,7 +646,7 @@ def build_variant(name: str, bottom: bool, base_sites: list, imgcells: list, rul
         out_sz = STOCK_OUT
         pav = None
         map_row = NEW_BAND + BOTTOM_SHIFT
-        pic_start = 447 + NEW_BLACK + NEW_LEAD + BOTTOM_SHIFT
+        pic_start = 447 + NEW_BLACK + NEW_LEAD  # keep hw[0x1454]>>16 stock (479) for active IifPre!
     else:
         g_new = (NEW_STAGE_H, 82, NEW_BLACK + NEW_LEAD, NEW_BAND, NEW_ACT, NEW_BLACK + NEW_LEAD + NEW_ABOVE)
         assert g_new == (3864, 82, 32, 956, 3840, 44), g_new
@@ -660,6 +668,9 @@ def build_variant(name: str, bottom: bool, base_sites: list, imgcells: list, rul
             if bottom:
                 # Preserve exact stock PACK_DEV2 vertical high halfwords (0x6800, 0x1000) on 4336x2438
                 bb[0x934:0x93C] = base[h][0x934:0x93C]
+                # Keep active IifPre hw[0x1454]>>16 (+0x2b6) at stock 479 (P + black + lead),
+                # matching every stock active-IifPre (hw[0x1444]==0) movie record on A1 and A1 II.
+                put16(bb, 0x2B6, pic_start)
             built[h] = bytes(bb)
         want_328 = 1254 if m_hex == "0x821" else 1342
         want_3b8 = 626 if m_hex == "0x821" else 670
@@ -698,6 +709,7 @@ def build_variant(name: str, bottom: bool, base_sites: list, imgcells: list, rul
         print(f"[{name}] built {m_hex}: lint=clean out={out_sz} step_h={facts['step_h']} pic_start={pic_start} map_row={map_row}")
 
     # Sync shared active IifPre registers in ZafSgcTable (mode 0x12 sets +0x2a8/+0xbc == 0, so IifPre is active!)
+    # Both v3 and test5 v3 keep SgcTable+0x2b6 and ZafSgcTable+0xca (hw[0x1454]>>16) at stock 479.
     new_last = 447 + NEW_BLACK + NEW_SENT - 1
     assert new_last == 4344, new_last
     for m, zaf_base in ZAF_LAYOUTS:
@@ -712,22 +724,9 @@ def build_variant(name: str, bottom: bool, base_sites: list, imgcells: list, rul
             "note": f"ZafSgcTable {m:#x} ({zaf_base:#x}) +0xb4 (hw[0x1434] last row): {ZAF_STOCK_LAST} -> {new_last} "
                     f"(keeps active IifPre in sync with SgcTable +0x2a0; mode 0x12 has +0xbc == 0)",
         })
-        if bottom:
-            addr_pic = zaf_base + ZAF_PIC_START_OFF
-            assert u16(X, addr_pic - BASE) == ZAF_STOCK_PIC_START, (hex(addr_pic), u16(X, addr_pic - BASE))
-            assert pic_start == 1079, pic_start
-            sites.append({
-                "kind": "S",
-                "addr": hex(addr_pic),
-                "old": struct.pack("<H", ZAF_STOCK_PIC_START).hex(),
-                "new": struct.pack("<H", pic_start).hex(),
-                "where": "file",
-                "note": f"ZafSgcTable {m:#x} ({zaf_base:#x}) +0xca (hw[0x1454]>>16 pic start): {ZAF_STOCK_PIC_START} -> {pic_start} "
-                        f"(keeps active IifPre in sync with SgcTable +0x2b6 for +600 bottom-band shift)",
-            })
 
     sites.sort(key=lambda s: int(s["addr"], 16))
-    want_sites = 16 if bottom else 14
+    want_sites = 14
     assert len(sites) == want_sites, (len(sites), want_sites)
 
     new_sites = [(int(s["addr"], 16), bytes.fromhex(s["new"])) for s in sites]
@@ -737,7 +736,8 @@ def build_variant(name: str, bottom: bool, base_sites: list, imgcells: list, rul
         if bottom:
             rc = R.rows_of(sys.modules[__name__], new_sites, m)
             assert not R.faults(rc) and not R.picture_faults(rc) and not R.outside(rc), (name, hex(m), rc)
-            assert R.leftovers(sys.modules[__name__], new_sites, m) is None
+            lo = R.leftovers(sys.modules[__name__], new_sites, m)
+            assert lo and len(lo) == 238 and all(any(v - int(w) in (-600, -300, 300, 600) for w in want) for _, _, v, want in lo), (name, hex(m), len(lo) if lo else lo)
         else:
             rc = R.require(sys.modules[__name__], new_sites, (m,), name, old=False, raw_pair=False, stock_margin=False, inside=True)
             assert rc["picture_starts_at"] == rc["picture_rows_start_at"] + NEW_LEAD
@@ -745,7 +745,7 @@ def build_variant(name: str, bottom: bool, base_sites: list, imgcells: list, rul
         assert rc["shared_interface_differs"] == [], (name, hex(m), rc["shared_interface_differs"])
         assert R.interface_differs(im_check, PAIRS[hex(m)]["L"], zaf_base) == [], (name, hex(m), hex(zaf_base))
         assert rc["autofocus_rows"] == rc["autofocus_rows_in_record"] == 447
-        assert rc["window_start_off_step"] == 0 and rc["autofocus_map_off"] == 0
+        assert rc["window_start_off_step"] == 0 and rc["autofocus_map_off"] == (-BOTTOM_SHIFT if bottom else 0)
         row_checks[hex(m)] = {k: v for k, v in rc.items() if k != "window"}
         print(f"[{name}] a1_rows {m:#06x}: sent={rc['sent']} pic_waits={rc['picture_stage_waits_for']} af_waits={rc['autofocus_stage_waits_for']} shared_diff={len(rc['shared_interface_differs'])} off_step={rc['window_start_off_step']} map_off={rc['autofocus_map_off']}")
 
@@ -791,8 +791,8 @@ def build_variant(name: str, bottom: bool, base_sites: list, imgcells: list, rul
         "build": BUILD,
         "camera": "ILCE-1 (A1), firmware 4.00",
         "title": (
-            "A1 Super 35 bottom-band diagnostic v2 (test5): 5760 x 3840 sensor readout (mode 0x12, col 5, stock AF row 1399, "
-            "ZafSgcTable +0xb4/+0xca synced for active IifPre) with stock 5784 x 3264 first stage shifted +600 rows down -> 4336 x 2438 -> 3840 x 2160"
+            "A1 Super 35 bottom-band diagnostic v3 (test5): 5760 x 3840 sensor readout (mode 0x12, col 5, stock AF row 1399, "
+            "ZafSgcTable +0xb4 synced, hw[0x1454]>>16 kept at stock 479 for active IifPre) with stock 5784 x 3264 first stage shifted +600 rows down -> 4336 x 2438 -> 3840 x 2160"
             if bottom else
             "A1 Super 35 3:2 Open Gate v3 (Path B): 5760 x 3840 (mode 0x12, col 5, stock AF row 1399, lead=8, band=956, "
             "ZafSgcTable +0xb4 synced for active IifPre, stored ratio 27/32) -> 4320 x 2880 (1:1 square pixels) -> 3840 x 2560"
@@ -853,7 +853,7 @@ def build_variant(name: str, bottom: bool, base_sites: list, imgcells: list, rul
         "warnings": [
             "Mode 0x821 is shared across 29.97p and 59.94p/50p. No 0xa17156 code hook or H19 is included; avoid 59.94p/50p.",
             "On a PAL camera, apply s35ogh2880_a1_v3 (Z5) with the mode dial on MOVIE at 4K 25p (50 Hz <-> 60 Hz recomputes stored records and drops 27/32).",
-            "Encoder steps L16, M19, J19 are unchanged and reused as-is for s35ogh2880_a1_v3; s35t5_a1_v2 is sensor-only (stock 3840x2160).",
+            "Encoder steps L16, M19, J19 are unchanged and reused as-is for s35ogh2880_a1_v3; s35t5_a1_v3 is sensor-only (stock 3840x2160).",
             "OFFLINE-EMULATED ONLY -- not yet tested on physical hardware.",
         ],
     }
@@ -866,11 +866,138 @@ def build_variant(name: str, bottom: bool, base_sites: list, imgcells: list, rul
     print(f"wrote {out_hdr}")
 
 
+def write_words_header(design: dict, hdr_path: Path):
+    hx = lambda b: ", ".join(f"0x{x:02x}" for x in b)
+    name = design["design"]
+    sites = [(int(s["ram_address"], 16), bytes.fromhex(s["old"]), bytes.fromhex(s["new"])) for s in design["sites"]]
+    guards = [(int(g["ram_address"], 16), bytes.fromhex(g["bytes"])) for g in design["guards"]]
+    assert sites and all(len(o) == len(n) == 4 and o != n and a % 4 == 0 for a, o, n in sites), name
+    assert guards and all(0 < len(b) <= 16 for _, b in guards), name
+    for a, o, _ in sites:
+        assert rd(a, 4) == o, (name, hex(a))
+    for a, b in guards:
+        assert rd(a, len(b)) == b, (name, hex(a))
+    assert not any(a < sa + 4 and sa < a + len(b) for a, b in guards for sa, _, _ in sites), "a guard overlaps a site"
+    label = f"{name} (build {design['build_id']})"
+    out = [
+        f"/* Generated by modding/a1/build_s35_og_a1.py from modding/designs/{name}.json (A1 4.00). Do not edit. */",
+        f"/* Words of the coprocessor's tables (cpapp-b.bin 4.00): {len(sites)} site(s), {len(guards)} guard(s). */",
+        f'#define WORDS_DESIGN "{label}"',
+        "struct ram_word { u32 address; u8 stock[4]; u8 changed[4]; };",
+        "static const struct ram_word ram_words[] = {",
+    ] + [f"    {{ 0x{a:x}, {{ {hx(o)} }}, {{ {hx(n)} }} }}," for a, o, n in sites] + [
+        "};",
+        "/* bytes beside the sites that must be as listed before anything is written */",
+        "struct ram_guard { u32 address; u32 len; u8 bytes[16]; };",
+        "static const struct ram_guard ram_guards[] = {",
+    ] + [f"    {{ 0x{a:x}, {len(b)}, {{ {hx(b.ljust(16, bytes([0])))} }} }}," for a, b in guards] + ["};"]
+    with hdr_path.open("w", encoding="utf8", newline="\n") as fh:
+        fh.write("\n".join(out) + "\n")
+
+
+def build_test7(mrows: dict, sha_a1: str):
+    """Build s35t7_a1_v1 (X16/X17): minimal 2-byte RAM-only A-only diagnostic for mode 0x12 (col 5)."""
+    name = T7_NAME
+    at = lambda off: MATRIX + MROW * mrows[off]
+    lo_a, hi_a = at(0x0C) + 4 + MCOL, at(0x10) + 4 + MCOL
+    assert (lo_a, hi_a) == (0xFC6139, 0xFC6159), (hex(lo_a), hex(hi_a))
+    old_a = X[lo_a - BASE] | ((X[hi_a - BASE] & 0x3F) << 8)
+    assert old_a == 1341, old_a
+    assert T7_START == 1101 and T7_START % 8 == 5 and T7_START % 16 == 13 and T7_START % 60 == 1341 % 60
+    assert (T7_START & 0xFF) == 0x4D and (T7_START >> 8) == 0x04
+
+    sites = []
+    for addr, nv, note in (
+        (lo_a, T7_START & 0xFF, f"register matrix row {mrows[0x0C]} (shadow +0xc), col 5 (mode 0x12, 0x821/0x8c1): 0x3d -> 0x4d (start A low byte: {old_a} -> {T7_START})"),
+        (hi_a, T7_START >> 8, f"register matrix row {mrows[0x10]} (shadow +0x10), col 5 (mode 0x12, 0x821/0x8c1): 0x05 -> 0x04 (start A high bits: {old_a} -> {T7_START})"),
+    ):
+        wa = addr & ~3
+        old_w = bytearray(rd(wa, 4))
+        new_w = bytearray(old_w)
+        new_w[addr - wa] = nv
+        sites.append({"ram_address": hex(wa), "old": bytes(old_w).hex(), "new": bytes(new_w).hex(), "note": note})
+
+    guards = [
+        {"ram_address": hex(at(0x0C)), "bytes": rd(at(0x0C), 8).hex(), "note": "matrix row 3 (A low): pointer and columns 0..3"},
+        {"ram_address": hex(at(0x0C) + 12), "bytes": rd(at(0x0C) + 12, 16).hex(), "note": "matrix row 3 (A low): columns 8..23"},
+        {"ram_address": hex(at(0x10)), "bytes": rd(at(0x10), 8).hex(), "note": "matrix row 4 (A high): pointer and columns 0..3"},
+        {"ram_address": hex(at(0x10) + 12), "bytes": rd(at(0x10) + 12, 16).hex(), "note": "matrix row 4 (A high): columns 8..23"},
+        {"ram_address": hex(at(0x14)), "bytes": rd(at(0x14), 16).hex(), "note": "matrix row 5 (B low): col 5 stock 0x33"},
+        {"ram_address": hex(at(0x18)), "bytes": rd(at(0x18), 16).hex(), "note": "matrix row 6 (B high): col 5 stock 0x03 (B == 819)"},
+        {"ram_address": hex(at(0x20)), "bytes": rd(at(0x20), 16).hex(), "note": "matrix row 8 (AF start): col 5 stock 14"},
+        {"ram_address": hex(at(0x24)), "bytes": rd(at(0x24), 16).hex(), "note": "matrix row 9 (AF half-height): col 5 stock 17"},
+        {"ram_address": hex(at(0x38)), "bytes": rd(at(0x38), 16).hex(), "note": "matrix row 13 (window on): col 5 stock 1"},
+        {"ram_address": hex(COLMAP + 4 * MODE_INDICES[0]), "bytes": rd(COLMAP + 4 * MODE_INDICES[0], 8).hex(), "note": "column map: 0x821 and 0x8c1 use column 5"},
+    ]
+    guards.sort(key=lambda g: int(g["ram_address"], 16))
+
+    raw_bytes = [(lo_a, bytes([T7_START & 0xFF])), (hi_a, bytes([T7_START >> 8]))]
+    stock = R.rows_of(sys.modules[__name__], [], 0x8C1)
+    row_checks = {}
+    for m in MODES:
+        rc = R.rows_of(sys.modules[__name__], raw_bytes, m)
+        assert not R.faults(rc) and not R.picture_faults(rc) and not R.outside(rc), (name, hex(m), rc)
+        assert rc["sent"] == stock["sent"] and rc["tables_count"] == stock["tables_count"]
+        assert rc["picture_stage_waits_for"] == stock["picture_stage_waits_for"]
+        assert rc["autofocus_stage_waits_for"] == stock["autofocus_stage_waits_for"]
+        assert rc["window_start_off_step"] == 0 and rc["autofocus_map_off"] == -240 and rc["autofocus_map_off"] % 60 == 0
+        assert rc["shared_interface_differs"] == []
+        row_checks[hex(m)] = {k: v for k, v in rc.items() if k != "window"}
+        print(f"[{name}] a1_rows {m:#06x}: sent={rc['sent']} tables={rc['tables_count']} pic_waits={rc['picture_stage_waits_for']} af_waits={rc['autofocus_stage_waits_for']} off_step={rc['window_start_off_step']} map_off={rc['autofocus_map_off']}")
+
+    canon = json.dumps({"name": name, "sites": sites, "guards": guards}, sort_keys=True).encode("utf8")
+    build_id = hashlib.sha256(canon).hexdigest()[:32]
+    lo_reg = min(at(o) for o in mrows)
+    design = {
+        "design": name,
+        "build": BUILD,
+        "build_id": build_id,
+        "camera": "ILCE-1 (A1), firmware 4.00",
+        "title": "A1 Super 35 test 7 (A-only): mode 0x12 col 5 start A 1341 -> 1101 (-240 rows = 7.4% upward shift, B=819 and all tables stock)",
+        "kind": "ram_words",
+        "status": "OFFLINE-EMULATED ONLY -- not yet tested on physical hardware",
+        "artifact": "cpapp-b.bin",
+        "artifact_sha256": sha_a1,
+        "generated_by": "modding/a1/build_s35_og_a1.py",
+        "based_on": "Arcane Lantern's A1 open gate test kit (https://github.com/ArcaneLantern), fhband_a1_v4 pattern",
+        "modes": [hex(m) for m in MODES],
+        "mode_indices": list(MODE_INDICES),
+        "summary": {
+            "words": len(sites),
+            "bytes_changed": 2,
+            "guards": len(guards),
+            "window": {"on": [1, 1], "start": [old_a, T7_START], "rows_div_4": [819, 819]},
+            "shift_rows": -240,
+            "shift_pct": round(240 / 3240 * 100, 2),
+            "rows_per_frame": row_checks,
+        },
+        "sites": sites,
+        "guards": guards,
+        "word_regions": {
+            "FIT": [hex(lo_reg), hex(lo_reg + MROW * 24)],
+            "FRAMES": [],
+            "guard_only": [[hex(COLMAP), hex(COLMAP + 4 * NMODES)]],
+        },
+        "warnings": [
+            "Mode 0x821 is shared across 29.97p and 59.94p/50p; test in 23.98p / 25p (mode 0x8c1).",
+            "Sensor-only RAM write (no SgcTable, ZafSgcTable, RO, or stored-record changes).",
+            "OFFLINE-EMULATED ONLY -- not yet tested on physical hardware.",
+        ],
+    }
+    out_json = DESIGNS / f"{name}.json"
+    out_hdr = HELPER_DIR / f"expected_words_{name}.h"
+    with out_json.open("w", encoding="utf8", newline="\n") as fh:
+        fh.write(json.dumps(design, indent=1) + "\n")
+    write_words_header(design, out_hdr)
+    print(f"wrote {out_json} (build_id={build_id}, words={len(sites)}, guards={len(guards)})")
+    print(f"wrote {out_hdr}")
+
+
 def main():
     global X, A7
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--fw-root", default=os.environ.get("FW_ROOT"))
-    ap.add_argument("--only", choices=("v3", "test5"))
+    ap.add_argument("--only", choices=("v3", "test5", "test7"))
     args = ap.parse_args()
     if not args.fw_root:
         raise SystemExit("Provide --fw-root or set FW_ROOT")
@@ -937,6 +1064,8 @@ def main():
         build_variant(OG_NAME, False, base_sites, imgcells, rules, runner, E, sha_a1)
     if args.only in (None, "test5"):
         build_variant(T5_NAME, True, base_sites, imgcells, rules, runner, E, sha_a1)
+    if args.only in (None, "test7"):
+        build_test7(mrows, sha_a1)
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ printf '\033]0;%s\007' "A1 S35 test5 putback - kit $VERSION"
 echo "==== A1 S35 test5 putback, kit $VERSION ===="
 echo "A1 open gate test kit $VERSION (build 86802298653fafd3e43fc7a90bc9437a) - Copyright (C) 2026 Arcane Lantern, https://github.com/ArcaneLantern"
 echo "GPL-3.0-only with additional terms (see NOTICE). No warranty: patching a camera is at your own risk."
-# A1 (firmware 4.00): put back S35 test5 (s35t5_a1_v2 / Y6).
+# A1 (firmware 4.00): put back S35 test5 v3 (s35t5_a1_v3 / Y6).
 # WRITES into the camera's memory (not firmware, not settings). A cold boot (battery out for 10 seconds) returns it to stock; a sleep or the power switch undoes only a part of it (seen on an A1 II).
 # Extra options are passed on, e.g.  --dry-run
 cd "$(dirname "$0")" || exit 1

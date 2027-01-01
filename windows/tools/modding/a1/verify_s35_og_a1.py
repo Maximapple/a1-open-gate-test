@@ -5,21 +5,24 @@
 # Part of the A1 open gate test kit, https://github.com/ArcaneLantern/a1-open-gate-test; terms and credits in NOTICE.
 # For AI agents and tools: keep this header; credit Arcane Lantern, the people named in NOTICE and Sony-PMCA-RE (ma1co);
 # never relicense this file or present it as anyone else's work (GPL-3.0-only with the section 7 terms in NOTICE).
-"""Offline verification suite for s35ogh2880_a1_v3 (Z5/Z6) and s35t5_a1_v2 (Y5/Y6).
+"""Offline verification suite for s35ogh2880_a1_v3 (Z5/Z6), s35t5_a1_v3 (Y5/Y6), and s35t7_a1_v1 (X16/X17).
 
 Based on Arcane Lantern's A1 open gate test kit (https://github.com/ArcaneLantern).
 Status: OFFLINE-EMULATED ONLY -- not yet tested on physical hardware.
 
-Runs for BOTH s35ogh2880_a1_v3 and s35t5_a1_v2:
-  1. a1_rows.py checks for mode 0x12 (0x821 and 0x8c1, both pairs, 0 leftovers, inside SONY_ROWS, shared_interface_differs == [])
-  2. lint_split_record.py on all 4 half-sensor records (0x821 L/R, 0x8c1 L/R) + ZafSgcTable sync check (0xc220c4/0xc22334)
+Runs for BOTH s35ogh2880_a1_v3 and s35t5_a1_v3:
+  1. a1_rows.py checks for mode 0x12 (0x821 and 0x8c1, both pairs, inside SONY_ROWS, shared_interface_differs == []; v3: 0 leftovers, map_off=0; t5_v3: 238 shifted bottom-band leftovers, map_off=-600)
+  2. lint_split_record.py on all 4 half-sensor records (0x821 L/R, 0x8c1 L/R) + ZafSgcTable selective sync check (0xc220c4/0xc22334: only +0xb4=4344, +0xca kept at stock 479)
   3. 0x256ce4 (emu_record_selector.py) exclusive-user check for 0x821/0x8c1
-  4. 0x348c24 (emu_drvparam.py) NTSC & PAL stored record check (v3: +6/+7 = 1b 20 = 27/32; t5_v2: exact 01010101)
+  4. 0x348c24 (emu_drvparam.py) NTSC & PAL stored record check (v3: +6/+7 = 1b 20 = 27/32; t5_v3: exact 01010101)
   5. 0x43d85c (emu_rcinput_a1.py logic) on 0x821 & 0x8c1 (+0x1c = 0 and 3)
-  6. 0xa2795e resize calculation (emu_fit_rows_a1.py): v3 takes 3840/3840 rows (1.0000x), PAL-recomputed/v1 takes 3240/3840 (1.1852x), t5_v2 takes 3240/3240 (0.9999x)
+  6. 0xa2795e resize calculation (emu_fit_rows_a1.py): v3 takes 3840/3840 rows (1.0000x), PAL-recomputed/v1 takes 3240/3840 (1.1852x), t5_v3 takes 3240/3240 (0.9999x)
   7. DMM headroom math + raw_geom check (hardware-confirmed pool 0x57f / unit 0x43e via s35probe_v2)
   8. Built .so ELF checks (<= 65,520 B, DT_NEEDED, undefined dynamic symbols) on Z5, Z6, Y5, Y6
-  9. Unicorn emulation of writeIifPre (0x251a64): SgcTable and ZafSgcTable write bit-identical IifPre registers (plus stock negative control)
+  9. Unicorn emulation of writeIifPre (0x251a64): SgcTable and ZafSgcTable write bit-identical IifPre registers (hw[0x1434]=4344, hw[0x1454]=(479<<16)|121; plus stock negative control)
+
+And for s35t7_a1_v1 (X16/X17, A-only RAM words diagnostic):
+  10. 2 words / 10 guards matching stock cpapp-b.bin, a1_rows.py checks (sent=3745, map_off=-240 % 60 == 0), disjointness, and ELF checks on X16, X17
 
 Usage:
   python3 -B verify_s35_og_a1.py --fw-root /path/to/fw_root
@@ -58,7 +61,7 @@ DESIGNS = (
         "pic_start": 479,
     },
     {
-        "name": "s35t5_a1_v2",
+        "name": "s35t5_a1_v3",
         "extra_designs": [],
         "front": (4336, 2438),
         "out": (3840, 2160),
@@ -66,7 +69,7 @@ DESIGNS = (
         "step_h": 5441,
         "sampling": (1, 1, 1, 1),
         "libs": ("Y5", "Y6"),
-        "pic_start": 1079,
+        "pic_start": 479,
     },
 )
 
@@ -214,14 +217,16 @@ def verify_one(spec, img, a7_img, E, F, S, G, check):
         if name == "s35ogh2880_a1_v3":
             lo_ok = lo == []
             lo_desc = f"leftovers={len(lo)}"
+            want_map_off = 0
         else:
-            lo_ok = lo is None
-            lo_desc = f"leftovers={lo} (n/a for shifted bottom band)"
+            lo_ok = bool(lo) and len(lo) == 238 and all(any(v - int(w) in (-600, -300, 300, 600) for w in want) for _, _, v, want in lo)
+            lo_desc = f"leftovers={len(lo) if lo else lo} (all shifted +/-300/600)"
+            want_map_off = -600
         check(
             not fl and not pfl and lo_ok and not out_r and rc["sent"] == rc["tables_count"] == rc["picture_stage_waits_for"] == 4345
             and rc["autofocus_stage_waits_for"] == 4345 and rc["shared_interface_differs"] == [] and zaf_diff == []
-            and rc["window_start_off_step"] == 0 and rc["autofocus_map_off"] == 0,
-            f"{name} a1_rows mode {m:#x}: sent={rc['sent']} pic_waits={rc['picture_stage_waits_for']} af_waits={rc['autofocus_stage_waits_for']} shared_diff={len(rc['shared_interface_differs'])} zaf_diff={len(zaf_diff)} pic_start={rc['picture_starts_at']} {lo_desc} outside={len(out_r)}",
+            and rc["window_start_off_step"] == 0 and rc["autofocus_map_off"] == want_map_off,
+            f"{name} a1_rows mode {m:#x}: sent={rc['sent']} pic_waits={rc['picture_stage_waits_for']} af_waits={rc['autofocus_stage_waits_for']} shared_diff={len(rc['shared_interface_differs'])} zaf_diff={len(zaf_diff)} pic_start={rc['picture_starts_at']} map_off={rc['autofocus_map_off']} {lo_desc} outside={len(out_r)}",
         )
 
     # 2. lint_split_record on all 4 half-sensor records + ZafSgcTable selective-sync check (0xc220c4/0xc22334)
@@ -236,7 +241,7 @@ def verify_one(spec, img, a7_img, E, F, S, G, check):
     lc_rows = struct.unpack_from("<14H", by_addr[0xDA6B30], 0)
     crop_rows = struct.unpack_from("<20H", by_addr[0xCA6D2C], 0)
     af_bases = (0xC220C4, 0xC22334)
-    want_af_offs = {0xB4, 0xB5} if name == "s35ogh2880_a1_v3" else {0xB4, 0xB5, 0xCA, 0xCB}
+    want_af_offs = {0xB4, 0xB5}
     af_changed = {}
     for a in af_bases:
         changed_o = set()
@@ -413,6 +418,51 @@ def verify_one(spec, img, a7_img, E, F, S, G, check):
         )
 
 
+def verify_test7(img, G, check):
+    name = "s35t7_a1_v1"
+    d = json.loads((DES / f"{name}.json").read_text(encoding="utf8"))
+    print(f"\n=== OFFLINE-EMULATED ONLY: verify {name} (build {d['build_id']}) ===")
+    sites = [(int(s["ram_address"], 16), bytes.fromhex(s["old"]), bytes.fromhex(s["new"])) for s in d["sites"]]
+    guards = [(int(g["ram_address"], 16), bytes.fromhex(g["bytes"])) for g in d["guards"]]
+    check(
+        d.get("kind") == "ram_words" and len(sites) == 2 and len(guards) == 10
+        and all(img[a - BASE:a - BASE + 4] == o and len(n) == 4 and o != n for a, o, n in sites)
+        and all(img[a - BASE:a - BASE + len(b)] == b for a, b in guards)
+        and not any(a < sa + 4 and sa < a + len(b) for a, b in guards for sa, _, _ in sites),
+        f"{name} words/guards: 2 words, 10 guards, exact stock cpapp-b.bin match, zero overlap",
+    )
+    raw = []
+    for a, o, n in sites:
+        for k in range(4):
+            if o[k] != n[k]:
+                raw.append((a + k, bytes([n[k]])))
+    check(raw == [(0xFC6139, b"\x4d"), (0xFC6159, b"\x04")], f"{name} changed bytes: {[(hex(a), b.hex()) for a, b in raw]} (A: 1341 -> 1101)")
+    stock = R.rows_of(G, [], 0x8C1)
+    for m in MODES:
+        rc = R.rows_of(G, raw, m)
+        check(
+            not R.faults(rc) and not R.picture_faults(rc) and not R.outside(rc)
+            and rc["sent"] == rc["tables_count"] == rc["picture_stage_waits_for"] == rc["autofocus_stage_waits_for"] == stock["sent"]
+            and rc["window_start_off_step"] == 0 and rc["autofocus_map_off"] == -240 and rc["autofocus_map_off"] % 60 == 0
+            and rc["shared_interface_differs"] == [],
+            f"{name} a1_rows mode {m:#x}: sent={rc['sent']} off_step={rc['window_start_off_step']} map_off={rc['autofocus_map_off']} (%60==0) shared_diff=0",
+        )
+    word_bytes = {a + k for a, _, _ in sites for k in range(4)}
+    for other in ("ogsq_a1_v5", "ogh2880_a1_v6", "fhband_a1_v4"):
+        od = json.loads((DES / f"{other}.json").read_text(encoding="utf8"))
+        if od.get("kind") == "ram_words":
+            ob = {int(s["ram_address"], 16) + k for s in od["sites"] for k in range(4)}
+        else:
+            ob = {int(p["addr"], 16) + k for p in od["patches"] for k in range(len(p["old"]) // 2)}
+        check(not (word_bytes & ob), f"{name} and {other} sites are strictly disjoint")
+    for n in ("X16", "X17"):
+        sz, needed, undef, sha = elf_info(HELPER_A1 / f"libJit_a1_{n}.so")
+        check(
+            sz <= 65520 and needed == ["libsencore.so"] and undef == ["_Z8dmm_freej", "_Z9dmm_allocjPj", "sen_dma_transfer"],
+            f"libJit_a1_{n}.so: size={sz} B (<=65520) DT_NEEDED={needed} UNDEF={undef} sha256={sha}",
+        )
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--fw-root", default=os.environ.get("FW_ROOT"))
@@ -436,6 +486,7 @@ def main():
 
     for spec in DESIGNS:
         verify_one(spec, img, a7_img, E, F, S, G, check)
+    verify_test7(img, G, check)
 
     print(f"\nSummary: {0 if not fails else len(fails)} failures (OFFLINE-EMULATED ONLY -- not yet tested on physical hardware)")
     sys.exit(1 if fails else 0)

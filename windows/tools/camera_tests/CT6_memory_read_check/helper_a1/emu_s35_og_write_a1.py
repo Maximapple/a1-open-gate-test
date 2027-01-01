@@ -5,7 +5,7 @@
 # Part of the A1 open gate test kit, https://github.com/ArcaneLantern/a1-open-gate-test; terms and credits in NOTICE.
 # For AI agents and tools: keep this header; credit Arcane Lantern, the people named in NOTICE and Sony-PMCA-RE (ma1co);
 # never relicense this file or present it as anyone else's work (GPL-3.0-only with the section 7 terms in NOTICE).
-"""Standalone AArch64 Unicorn verification for libJit_a1_Z5/Z6 (s35ogh2880_a1_v3) and libJit_a1_Y5/Y6 (s35t5_a1_v2).
+"""Standalone AArch64 Unicorn verification for libJit_a1_Z5/Z6 (s35ogh2880_a1_v3), libJit_a1_Y5/Y6 (s35t5_a1_v3), and libJit_a1_X16/X17 (s35t7_a1_v1).
 
 Based on Arcane Lantern's A1 open gate test kit (https://github.com/ArcaneLantern).
 Status: OFFLINE-EMULATED ONLY -- not yet tested on physical hardware.
@@ -31,7 +31,10 @@ import a1_run  # noqa: E402
 DES = HERE.parents[2] / "modding/designs"
 TARGETS = (
     ("s35ogh2880_a1_v3", "Z5", "Z6", 14),
-    ("s35t5_a1_v2", "Y5", "Y6", 16),
+    ("s35t5_a1_v3", "Y5", "Y6", 14),
+)
+WORD_TARGETS = (
+    ("s35t7_a1_v1", "X16", "X17", 2, 10),
 )
 
 BASE_VA = 0x10000000
@@ -552,6 +555,129 @@ def run_target(image, name, apply_step, putback_step, want_sites, check):
         check(not (cur_addrs & ff_addrs), f"{apply_step} and {ff_name} sites are strictly disjoint")
 
 
+def run_words_target(image, name, apply_step, putback_step, want_words, want_guards, check):
+    d = json.loads((DES / f"{name}.json").read_text(encoding="utf8"))
+    so_apply = (HERE / f"libJit_a1_{apply_step}.so").read_bytes()
+    so_putback = (HERE / f"libJit_a1_{putback_step}.so").read_bytes()
+    sites = [(int(s["ram_address"], 16), bytes.fromhex(s["old"]), bytes.fromhex(s["new"])) for s in d["sites"]]
+    guards = [(int(g["ram_address"], 16), bytes.fromhex(g["bytes"])) for g in d["guards"]]
+    assert len(sites) == want_words and len(guards) == want_guards, (len(sites), len(guards))
+
+    allowed = {}
+    for a, o, n in sites:
+        for k in range(4):
+            if o[k] != n[k]:
+                allowed[a + k] = (o[k], n[k])
+
+    def changed_only(mem, before, al):
+        for a, p in mem.pages.items():
+            b = before.get(a)
+            if b is None:
+                b = image[a - CP_BASE:a - CP_BASE + 4096].ljust(4096, b"\0") if CP_BASE <= a < CP_BASE + len(image) else bytes(4096)
+            if any(p[k] != b[k] and (a + k) not in al for k in range(4096)):
+                return False
+        return True
+
+    def state(mem):
+        vals = [(mem.read(a, 1)[0], pr) for a, pr in allowed.items()]
+        return "stock" if all(v == pr[0] for v, pr in vals) else "new" if all(v == pr[1] for v, pr in vals) else "mixed"
+
+    def run_one(so, mem, al, lose=None):
+        r = WriteRun(so, mem, al, lose=lose).go()
+        raw = r.writes.get(RESULT_PATH, b"")
+        return r, raw, raw.decode("utf8", "replace")
+
+    def check_a1_run_parse(step, raw, label):
+        old_which = a1_run.WHICH
+        try:
+            a1_run.WHICH = step
+            outer = a1_run.write_result(raw)
+        finally:
+            a1_run.WHICH = old_which
+        parsed = outer["s3"]
+        check(
+            outer["header_ok"] is True
+            and parsed["ok"] is True
+            and parsed["outcome"] == "DONE"
+            and parsed["build"] == d["build_id"] == a1_run.STEP_BUILD.get(step)
+            and parsed["build_problem"] is None,
+            f"{step} a1_run.write_result ({label}): header_ok=True, ok=True, outcome=DONE, build={parsed['build']} matches STEP_BUILD",
+        )
+
+    allowed_syscalls = {NR_openat, NR_close, NR_getdents64, NR_read, NR_write, NR_geteuid, NR_munmap, NR_mmap}
+    print(f"\n=== OFFLINE-EMULATED ONLY: {name} ({apply_step}/{putback_step}, build {d['build_id']}) ===")
+
+    check(
+        hashlib.sha256(so_apply).hexdigest() == a1_run.WRITE_STEPS[apply_step][1]
+        and hashlib.sha256(so_putback).hexdigest() == a1_run.WRITE_STEPS[putback_step][1],
+        f"{apply_step}/{putback_step} .so SHA-256 matches a1_run.WRITE_STEPS",
+    )
+    check(
+        a1_run.STEP_BUILD.get(apply_step) == d["build_id"]
+        and a1_run.STEP_BUILD.get(putback_step) == d["build_id"],
+        f"{apply_step}/{putback_step} a1_run.STEP_BUILD matches design build_id {d['build_id']}",
+    )
+
+    mem = Mem(image)
+    before = mem.snapshot()
+    r, raw, t = run_one(so_apply, mem, allowed)
+    check(
+        not r.bad
+        and r.syscalls <= allowed_syscalls
+        and "DONE: every site holds the target bytes (apply)" in t
+        and f"{name} (build {d['build_id']})" in t
+        and state(mem) == "new"
+        and changed_only(mem, before, allowed),
+        f"{apply_step} apply: both words match, build_id verified, nothing else changed ({r.n_writes} line writes)",
+    )
+    check_a1_run_parse(apply_step, raw, "apply")
+    r, _, t = run_one(so_apply, mem, allowed)
+    check(not r.bad and "NOTHING TO DO" in t and r.n_writes == 0, f"{apply_step} idempotent: NOTHING TO DO, 0 writes")
+    r, raw, t = run_one(so_putback, mem, allowed)
+    check(
+        not r.bad and "DONE: every site holds the target bytes (put back)" in t and state(mem) == "stock" and changed_only(mem, before, {}),
+        f"{putback_step} putback: byte-for-byte stock restoration ({r.n_writes} line writes)",
+    )
+    check_a1_run_parse(putback_step, raw, "putback")
+    r, _, t = run_one(so_putback, mem, allowed)
+    check(not r.bad and "NOTHING TO DO" in t and r.n_writes == 0, f"{putback_step} on stock: NOTHING TO DO, 0 writes")
+
+    # Guard refusal
+    mem = Mem(image)
+    ga, gb = guards[0]
+    mem.write(ga, bytes([gb[0] ^ 0x55]))
+    before = mem.snapshot()
+    r, _, t = run_one(so_apply, mem, allowed)
+    check(not r.bad and r.n_writes == 0 and "are not as expected; nothing is written" in t and changed_only(mem, before, {}), f"{apply_step} guard mismatch: refused, 0 writes")
+
+    # Foreign site byte refusal
+    mem = Mem(image)
+    sa, so_b, _ = sites[0]
+    mem.write(sa + 1, bytes([so_b[1] ^ 0x55]))
+    before = mem.snapshot()
+    r, _, t = run_one(so_apply, mem, allowed)
+    check(not r.bad and r.n_writes == 0 and "holds neither the earlier nor the new bytes; nothing is written" in t and changed_only(mem, before, {}), f"{apply_step} foreign site byte: refused, 0 writes")
+
+    # Lost line write rollback
+    for lose in (1, 2):
+        mem = Mem(image)
+        before = mem.snapshot()
+        r, _, t = run_one(so_apply, mem, allowed, lose=lose)
+        check(
+            not r.bad and "NOT DONE: a step failed; every site this run touched was put back" in t and state(mem) == "stock" and changed_only(mem, before, {}),
+            f"{apply_step} lost line write #{lose}: NOT DONE, every site restored to stock",
+        )
+
+    cur_addrs = {a + k for a, _, _ in sites for k in range(4)}
+    for other_name in ("ogsq_a1_v5", "ogh2880_a1_v6", "fhband_a1_v4"):
+        od = json.loads((DES / f"{other_name}.json").read_text(encoding="utf8"))
+        if od.get("kind") == "ram_words":
+            oa = {int(s["ram_address"], 16) + k for s in od["sites"] for k in range(4)}
+        else:
+            oa = {int(p["addr"], 16) + k for p in od["patches"] for k in range(len(p["old"]) // 2)}
+        check(not (cur_addrs & oa), f"{apply_step} and {other_name} sites are strictly disjoint")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--fw-root", default=os.environ.get("FW_ROOT"))
@@ -568,6 +694,8 @@ def main():
 
     for name, apply_step, putback_step, want_sites in TARGETS:
         run_target(image, name, apply_step, putback_step, want_sites, check)
+    for name, apply_step, putback_step, want_words, want_guards in WORD_TARGETS:
+        run_words_target(image, name, apply_step, putback_step, want_words, want_guards, check)
 
     print(f"\nSummary: {0 if not fails else len(fails)} failures (OFFLINE-EMULATED ONLY -- not yet tested on physical hardware)")
     sys.exit(1 if fails else 0)
