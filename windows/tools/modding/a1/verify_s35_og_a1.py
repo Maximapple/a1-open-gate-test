@@ -5,20 +5,21 @@
 # Part of the A1 open gate test kit, https://github.com/ArcaneLantern/a1-open-gate-test; terms and credits in NOTICE.
 # For AI agents and tools: keep this header; credit Arcane Lantern, the people named in NOTICE and Sony-PMCA-RE (ma1co);
 # never relicense this file or present it as anyone else's work (GPL-3.0-only with the section 7 terms in NOTICE).
-"""Offline verification suite for s35ogh2880_a1_v2 (Z5/Z6) and s35t5_a1_v1 (Y5/Y6).
+"""Offline verification suite for s35ogh2880_a1_v3 (Z5/Z6) and s35t5_a1_v2 (Y5/Y6).
 
 Based on Arcane Lantern's A1 open gate test kit (https://github.com/ArcaneLantern).
 Status: OFFLINE-EMULATED ONLY -- not yet tested on physical hardware.
 
-Runs for BOTH s35ogh2880_a1_v2 and s35t5_a1_v1:
-  1. a1_rows.py checks for mode 0x12 (0x821 and 0x8c1, both pairs, 0 leftovers, inside SONY_ROWS)
-  2. lint_split_record.py on all 4 half-sensor records (0x821 L/R, 0x8c1 L/R) + stock AF agreement (0xc220c4/0xc22334)
+Runs for BOTH s35ogh2880_a1_v3 and s35t5_a1_v2:
+  1. a1_rows.py checks for mode 0x12 (0x821 and 0x8c1, both pairs, 0 leftovers, inside SONY_ROWS, shared_interface_differs == [])
+  2. lint_split_record.py on all 4 half-sensor records (0x821 L/R, 0x8c1 L/R) + ZafSgcTable sync check (0xc220c4/0xc22334)
   3. 0x256ce4 (emu_record_selector.py) exclusive-user check for 0x821/0x8c1
-  4. 0x348c24 (emu_drvparam.py) NTSC & PAL stored record check (v2: +6/+7 = 1b 20 = 27/32; t5: exact 01010101)
+  4. 0x348c24 (emu_drvparam.py) NTSC & PAL stored record check (v3: +6/+7 = 1b 20 = 27/32; t5_v2: exact 01010101)
   5. 0x43d85c (emu_rcinput_a1.py logic) on 0x821 & 0x8c1 (+0x1c = 0 and 3)
-  6. 0xa2795e resize calculation (emu_fit_rows_a1.py): v2 takes 3840/3840 rows (1.0000x), PAL-recomputed/v1 takes 3240/3840 (1.1852x), t5 takes 3240/3240 (0.9999x)
+  6. 0xa2795e resize calculation (emu_fit_rows_a1.py): v3 takes 3840/3840 rows (1.0000x), PAL-recomputed/v1 takes 3240/3840 (1.1852x), t5_v2 takes 3240/3240 (0.9999x)
   7. DMM headroom math + raw_geom check (hardware-confirmed pool 0x57f / unit 0x43e via s35probe_v2)
   8. Built .so ELF checks (<= 65,520 B, DT_NEEDED, undefined dynamic symbols) on Z5, Z6, Y5, Y6
+  9. Unicorn emulation of writeIifPre (0x251a64): SgcTable and ZafSgcTable write bit-identical IifPre registers (plus stock negative control)
 
 Usage:
   python3 -B verify_s35_og_a1.py --fw-root /path/to/fw_root
@@ -46,7 +47,7 @@ EXPECTED_A1_SHA256 = "5c8528f46f5a8aa49179089c82b5944ef6b260a859e30a93f53a9b46c4
 
 DESIGNS = (
     {
-        "name": "s35ogh2880_a1_v2",
+        "name": "s35ogh2880_a1_v3",
         "extra_designs": ["outsz2560_a1_v1"],
         "front": (4320, 2880),
         "out": (3840, 2560),
@@ -54,9 +55,10 @@ DESIGNS = (
         "step_h": 5461,
         "sampling": (1, 1, 27, 32),
         "libs": ("Z5", "Z6"),
+        "pic_start": 479,
     },
     {
-        "name": "s35t5_a1_v1",
+        "name": "s35t5_a1_v2",
         "extra_designs": [],
         "front": (4336, 2438),
         "out": (3840, 2160),
@@ -64,6 +66,7 @@ DESIGNS = (
         "step_h": 5441,
         "sampling": (1, 1, 1, 1),
         "libs": ("Y5", "Y6"),
+        "pic_start": 1079,
     },
 )
 
@@ -167,6 +170,31 @@ def elf_info(p: Path):
     return len(b), needed, undef, hashlib.sha256(b).hexdigest()
 
 
+def emu_write_iif_pre(img: bytes, sites: list, sgc_addr: int, zaf_addr: int, is_zaf: bool):
+    """Emulate Camera::CamCore::IifPre writeIifPre (0x251a64) and return (hw1_bytes, hw2_bytes)."""
+    FN = 0x251A64
+    HW1, HW2, DESC, STACK, RET = 0x30000000, 0x30010000, 0x30020000, 0x30080000, 0x30090000
+    buf = bytearray(img)
+    for addr, data in sites:
+        buf[addr - BASE:addr - BASE + len(data)] = data
+    uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+    uc.mem_map(0x100000, 0x2500000)
+    uc.mem_map(HW1, 0x100000)
+    uc.mem_write(BASE, bytes(buf))
+    if is_zaf:
+        uc.mem_write(DESC, struct.pack("<3I", 3, 0, zaf_addr))
+    else:
+        uc.mem_write(DESC, struct.pack("<3I", 0, sgc_addr, 0))
+    uc.reg_write(A.UC_ARM_REG_R0, DESC)
+    uc.reg_write(A.UC_ARM_REG_R1, HW1)
+    uc.reg_write(A.UC_ARM_REG_R2, HW2)
+    uc.reg_write(A.UC_ARM_REG_SP, STACK)
+    uc.reg_write(A.UC_ARM_REG_LR, RET | 1)
+    uc.emu_start(FN | 1, RET, count=20000)
+    assert uc.reg_read(A.UC_ARM_REG_PC) == RET, hex(uc.reg_read(A.UC_ARM_REG_PC))
+    return bytes(uc.mem_read(HW1, 0x4000)), bytes(uc.mem_read(HW2, 0x4000))
+
+
 def verify_one(spec, img, a7_img, E, F, S, G, check):
     name = spec["name"]
     d = json.loads((DES / f"{name}.json").read_text(encoding="utf8"))
@@ -175,13 +203,15 @@ def verify_one(spec, img, a7_img, E, F, S, G, check):
     print(f"\n=== OFFLINE-EMULATED ONLY: verify {name} (build {d['build_id']}) ===")
 
     # 1. a1_rows checks for mode 0x12 (0x821 and 0x8c1)
-    for m in MODES:
+    im_patched = R.Image(G, sites)
+    for m, sgc_l, zaf_a in ((0x821, 0xBFFE64, 0xC220C4), (0x8C1, 0xC015D4, 0xC22334)):
         rc = R.rows_of(G, sites, m)
         fl = R.faults(rc)
         pfl = R.picture_faults(rc)
         lo = R.leftovers(G, sites, m)
         out_r = R.outside(rc)
-        if name == "s35ogh2880_a1_v2":
+        zaf_diff = R.interface_differs(im_patched, sgc_l, zaf_a)
+        if name == "s35ogh2880_a1_v3":
             lo_ok = lo == []
             lo_desc = f"leftovers={len(lo)}"
         else:
@@ -189,11 +219,12 @@ def verify_one(spec, img, a7_img, E, F, S, G, check):
             lo_desc = f"leftovers={lo} (n/a for shifted bottom band)"
         check(
             not fl and not pfl and lo_ok and not out_r and rc["sent"] == rc["tables_count"] == rc["picture_stage_waits_for"] == 4345
-            and rc["autofocus_stage_waits_for"] == 3745 and rc["window_start_off_step"] == 0 and rc["autofocus_map_off"] == 0,
-            f"{name} a1_rows mode {m:#x}: sent={rc['sent']} pic_waits={rc['picture_stage_waits_for']} af_waits={rc['autofocus_stage_waits_for']} pic_start={rc['picture_starts_at']} {lo_desc} outside={len(out_r)}",
+            and rc["autofocus_stage_waits_for"] == 4345 and rc["shared_interface_differs"] == [] and zaf_diff == []
+            and rc["window_start_off_step"] == 0 and rc["autofocus_map_off"] == 0,
+            f"{name} a1_rows mode {m:#x}: sent={rc['sent']} pic_waits={rc['picture_stage_waits_for']} af_waits={rc['autofocus_stage_waits_for']} shared_diff={len(rc['shared_interface_differs'])} zaf_diff={len(zaf_diff)} pic_start={rc['picture_starts_at']} {lo_desc} outside={len(out_r)}",
         )
 
-    # 2. lint_split_record on all 4 half-sensor records + stock AF agreement (0xc220c4/0xc22334)
+    # 2. lint_split_record on all 4 half-sensor records + ZafSgcTable selective-sync check (0xc220c4/0xc22334)
     fw, fh = spec["front"]
     for m_hex, (aL, aR) in (("0x821", (0xBFFE64, 0xC00A1C)), ("0x8c1", (0xC015D4, 0xC0218C))):
         res, facts = LINT.lint_design_records(by_addr[aL], by_addr[aR])
@@ -204,20 +235,33 @@ def verify_one(spec, img, a7_img, E, F, S, G, check):
         )
     lc_rows = struct.unpack_from("<14H", by_addr[0xDA6B30], 0)
     crop_rows = struct.unpack_from("<20H", by_addr[0xCA6D2C], 0)
-    af_addrs = {0xC220C4, 0xC22334}
-    af_patched = any((int(p["addr"], 16) <= a < int(p["addr"], 16) + len(bytes.fromhex(p["new"]))) for p in d["patches"] for a in af_addrs)
+    af_bases = (0xC220C4, 0xC22334)
+    want_af_offs = {0xB4, 0xB5} if name == "s35ogh2880_a1_v3" else {0xB4, 0xB5, 0xCA, 0xCB}
+    af_changed = {}
+    for a in af_bases:
+        changed_o = set()
+        for p in d["patches"]:
+            pa = int(p["addr"], 16)
+            ob, nb = bytes.fromhex(p["old"]), bytes.fromhex(p["new"])
+            for k in range(len(ob)):
+                if a <= pa + k < a + 0x270 and ob[k] != nb[k]:
+                    changed_o.add(pa + k - a)
+        af_changed[hex(a)] = changed_o
     af_lc_ok = lc_rows[6] == 1399 and lc_rows[13] == 1399 and crop_rows[9] == 13 and crop_rows[19] == 13
     af_hdr_ok = all(
         struct.unpack_from("<H", img, a - BASE + 0x06)[0] == 41
         and struct.unpack_from("<H", img, a - BASE + 0x34)[0] == 13
         and struct.unpack_from("<H", img, a - BASE + 0xA4)[0] == 447
+        and struct.unpack_from("<H", img, a - BASE + 0xBC)[0] == 0
         and struct.unpack_from("<H", img, a - BASE + 0xC8)[0] == 121
-        and struct.unpack_from("<H", img, a - BASE + 0xCA)[0] == 479
-        for a in af_addrs
+        for a in af_bases
     )
-    check(not af_patched and af_lc_ok and af_hdr_ok, f"{name} stock AF agreement: LC[6]=1399, CROP[9]=13, 0xc220c4/0xc22334 stock (+0x06=41, +0x34=13, +0xa4=447, +0xc8=121, +0xca=479)")
+    af_sync_ok = all(af_changed[hex(a)] == want_af_offs for a in af_bases) and all(
+        im_patched.u16(a + 0xB4) == 4344 and im_patched.u16(a + 0xCA) == spec["pic_start"] for a in af_bases
+    )
+    check(af_sync_ok and af_lc_ok and af_hdr_ok, f"{name} ZafSgcTable selective sync: LC[6]=1399, CROP[9]=13, AF hdr stock (+0xbc=0), only {sorted(hex(x) for x in want_af_offs)} patched (+0xb4=4344, +0xca={spec['pic_start']})")
 
-    if name == "s35ogh2880_a1_v2":
+    if name == "s35ogh2880_a1_v3":
         for m_hex, (aL, aR) in (("0x821", (0xBFFE64, 0xC00A1C)), ("0x8c1", (0xC015D4, 0xC0218C))):
             check(
                 struct.unpack_from("<2I", by_addr[aL], 0x934) == (0x68006800, 0x10001000)
@@ -319,7 +363,7 @@ def verify_one(spec, img, a7_img, E, F, S, G, check):
         round(rows) == spec["stage"][1] and abs(tall - 1.0) < 0.002,
         f"{name} 0xa2795e resize ({spec['sampling']}): start=({sx:.2f},{sy:.2f}) size=({pw:.2f}x{ph:.2f}) rows={rows:.1f}/{spec['stage'][1]} tall={tall:.4f}",
     )
-    if name == "s35ogh2880_a1_v2":
+    if name == "s35ogh2880_a1_v3":
         w_bad = F.calculate("a1_400", spec["stage"], (1, 1, 1, 1), spec["front"], spec["out"])
         (bx, by), (bpw, bph) = F.part(w_bad)
         brows, btall = F.shape(w_bad, spec["stage"], spec["front"], spec["out"])
@@ -345,6 +389,27 @@ def verify_one(spec, img, a7_img, E, F, S, G, check):
         check(
             sz <= 65520 and needed == ["libsencore.so"] and undef == ["_Z8dmm_freej", "_Z9dmm_allocjPj", "sen_dma_transfer"],
             f"libJit_a1_{n}.so: size={sz} B (<=65520) DT_NEEDED={needed} UNDEF={undef} sha256={sha}",
+        )
+
+    # 9. Unicorn emulation of writeIifPre (0x251a64): SgcTable vs ZafSgcTable bit-for-bit match + stock negative control
+    want_1454 = (spec["pic_start"] << 16) | 121
+    for m, sgc_a, zaf_a in ((0x821, 0xBFFE64, 0xC220C4), (0x8C1, 0xC015D4, 0xC22334)):
+        hw1_sgc, hw2_sgc = emu_write_iif_pre(img, sites, sgc_a, zaf_a, False)
+        hw1_zaf, hw2_zaf = emu_write_iif_pre(img, sites, sgc_a, zaf_a, True)
+        r1434 = struct.unpack_from("<I", hw1_sgc, 0x1434)[0]
+        r1444 = struct.unpack_from("<I", hw1_sgc, 0x1444)[0]
+        r1454 = struct.unpack_from("<I", hw1_sgc, 0x1454)[0]
+        check(
+            hw1_sgc == hw1_zaf and hw2_sgc == hw2_zaf and r1434 == 4344 and r1444 == 0 and r1454 == want_1454,
+            f"{name} writeIifPre (0x251a64) {m:#x}: SgcTable == ZafSgcTable bit-for-bit (hw[0x1434]={r1434}, hw[0x1444]={r1444}, hw[0x1454]={r1454:#010x})",
+        )
+        # Negative control: stock unpatched ZafSgcTable would clobber hw[0x1434] back to 3744!
+        hw1_neg, _ = emu_write_iif_pre(img, [], sgc_a, zaf_a, True)
+        neg_1434 = struct.unpack_from("<I", hw1_neg, 0x1434)[0]
+        neg_1454 = struct.unpack_from("<I", hw1_neg, 0x1454)[0]
+        check(
+            neg_1434 == 3744 and neg_1454 == ((479 << 16) | 121),
+            f"{name} writeIifPre negative control {m:#x} (stock ZafSgcTable): hw[0x1434]={neg_1434} (clobber!), hw[0x1454]={neg_1454:#010x}",
         )
 
 

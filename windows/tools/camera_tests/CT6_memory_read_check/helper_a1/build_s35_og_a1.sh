@@ -3,7 +3,7 @@
 # Copyright (C) 2026 Arcane Lantern <https://github.com/ArcaneLantern>
 # Copyright (C) 2026 Maximapple (contributor; see NOTICE)
 # Part of the A1 open gate test kit, https://github.com/ArcaneLantern/a1-open-gate-test; terms and credits in NOTICE.
-# Build the RAM-only Super 35 3:2 Open Gate v2 (Z5/Z6) and bottom-band test5 (Z7/Z8) write libraries from unmodified readcheck.c.
+# Build the RAM-only Super 35 3:2 Open Gate v3 (Z5/Z6) and bottom-band test5 v2 (Y5/Y6) write libraries from unmodified readcheck.c.
 set -euo pipefail
 FW_DIR="${1:-${A1_FW_DIR:-${FW_ROOT:-}}}"
 if [ -z "$FW_DIR" ]; then
@@ -17,7 +17,7 @@ if [ -z "$SEN" ] || [ ! -f "$SEN" ]; then
   echo "libsencore.so not found under $FW_DIR" >&2
   exit 1
 fi
-for HDR in expected_sites_s35ogh2880_a1_v2.h expected_sites_s35t5_a1_v1.h; do
+for HDR in expected_sites_s35ogh2880_a1_v3.h expected_sites_s35t5_a1_v2.h; do
   if [ ! -f "$H/../helper/$HDR" ]; then
     echo "Missing $HDR; run modding/a1/build_s35_og_a1.py first" >&2
     exit 1
@@ -27,10 +27,10 @@ cd "$H/../helper"
 CC=("$PY" -m ziglang cc -target aarch64-linux-gnu -std=gnu11 -O1 -Wall -Wextra -Werror -fPIC -shared -nostdlib -ffreestanding
     -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -Wl,-soname,libJit.so -Wl,--no-undefined -Wl,-z,now -g0 -s -Wl,-z,max-page-size=4096)
 SENSOR=(-DDESIGN_LABEL=SITES_DESIGN -DIMAGER=0x13399e0UL -DCTRL_DRVPARAM=0x684U -DREC=0x15cU)
-"${CC[@]}" -DLEVEL=5 '-DSITES_H="expected_sites_s35ogh2880_a1_v2.h"' "${SENSOR[@]}" readcheck.c "$SEN" -o "$H/libJit_a1_Z5.so"
-"${CC[@]}" -DLEVEL=6 '-DSITES_H="expected_sites_s35ogh2880_a1_v2.h"' "${SENSOR[@]}" readcheck.c "$SEN" -o "$H/libJit_a1_Z6.so"
-"${CC[@]}" -DLEVEL=5 '-DSITES_H="expected_sites_s35t5_a1_v1.h"' "${SENSOR[@]}" readcheck.c "$SEN" -o "$H/libJit_a1_Y5.so"
-"${CC[@]}" -DLEVEL=6 '-DSITES_H="expected_sites_s35t5_a1_v1.h"' "${SENSOR[@]}" readcheck.c "$SEN" -o "$H/libJit_a1_Y6.so"
+"${CC[@]}" -DLEVEL=5 '-DSITES_H="expected_sites_s35ogh2880_a1_v3.h"' "${SENSOR[@]}" readcheck.c "$SEN" -o "$H/libJit_a1_Z5.so"
+"${CC[@]}" -DLEVEL=6 '-DSITES_H="expected_sites_s35ogh2880_a1_v3.h"' "${SENSOR[@]}" readcheck.c "$SEN" -o "$H/libJit_a1_Z6.so"
+"${CC[@]}" -DLEVEL=5 '-DSITES_H="expected_sites_s35t5_a1_v2.h"' "${SENSOR[@]}" readcheck.c "$SEN" -o "$H/libJit_a1_Y5.so"
+"${CC[@]}" -DLEVEL=6 '-DSITES_H="expected_sites_s35t5_a1_v2.h"' "${SENSOR[@]}" readcheck.c "$SEN" -o "$H/libJit_a1_Y6.so"
 cd "$H"
 for N in Z5 Z6 Y5 Y6; do
   echo "$(shasum -a 256 "libJit_a1_$N.so" | cut -d' ' -f1) $(wc -c < "libJit_a1_$N.so" | tr -d ' ') $N"

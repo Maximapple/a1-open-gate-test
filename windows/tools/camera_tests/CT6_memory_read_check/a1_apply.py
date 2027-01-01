@@ -800,7 +800,7 @@ def main():
     ap.add_argument("--no-meta", action="store_true", help="with apply: the encoder step without the MP4 header heights (N19); the headers keep saying 3840x2160")
     ap.add_argument("--no-si", action="store_true", help="with apply or putback: without the XAVC S-I 4K step (I19 or J19 / J20)")
     ap.add_argument("--real-rows", action="store_true", help="with apply or putback: the real-rows sensor step (R5 / R6) instead of L5 / L6")
-    ap.add_argument("--s35", action="store_true", help="with apply, putback, test5 or putback-test5: Super 35 prototype sensor steps (Z5/Z6 for s35ogh2880_a1_v2, Y5/Y6 for s35t5_a1_v1; OFFLINE-EMULATED ONLY; avoid 59.94p/50p)")
+    ap.add_argument("--s35", action="store_true", help="with apply, putback, test5 or putback-test5: Super 35 prototype sensor steps (Z5/Z6 for s35ogh2880_a1_v3, Y5/Y6 for s35t5_a1_v2; OFFLINE-EMULATED ONLY; avoid 59.94p/50p)")
     ap.add_argument("--rate30", action="store_true", help="with apply: the encoder steps with 29.97p (30p) as well (M19 for L19, J19 for I19); the put back is the same either way")
     ap.add_argument("--rate60", action="store_true", help="with apply: --rate30, and one more encoder step for 59.94p and 50p (H19); the put back is the same either way")
     ap.add_argument("--panel-3x2", action="store_true", help="with apply, putback, screen or screen-putback: also the 3:2-panel screen words (W16 / W17); only if a dump read rear panel type 3")
@@ -884,12 +884,12 @@ def main():
                 say("  the longest two minutes, with AF-C. An A1 II has done more with the same values: a take of 3 minutes in XAVC S-I 4K, and a clip with SteadyShot on. Still open")
                 say("  on an A1: whether AF-C stays on the subject, SteadyShot, 25p, long takes, and playback in the camera. Please tell us what you find.")
             elif a.s35 and a.what == "test5":
-                say("THIS SUPER 35 DIAGNOSTIC STEP (Y5 / s35t5_a1_v1) HAS NOT RUN ON AN A1 YET (OFFLINE-EMULATED ONLY).")
-                say("  3840-row S35 readout with stock 5784x3264 -> 4336x2438 -> 3840x2160 stage shifted +600 rows down (lead=8, by=956, A=1037, B=969, stock AF row 1399, stock 1/1).")
+                say("THIS SUPER 35 DIAGNOSTIC STEP (Y5 / s35t5_a1_v2) HAS NOT RUN ON AN A1 YET (OFFLINE-EMULATED ONLY).")
+                say("  3840-row S35 readout with stock 5784x3264 -> 4336x2438 -> 3840x2160 stage shifted +600 rows down (lead=8, by=956, A=1037, B=969, stock AF row 1399, ZafSgcTable +0xb4=4344/+0xca=1079, stock 1/1).")
                 say("  Set %s to ON. WARNING: DO NOT select 59.94p or 50p! Mode 0x821 is shared and unsupported." % a1_run.CROP_MENU)
             elif a.s35:
-                say("THIS SUPER 35 SENSOR STEP (Z5 / s35ogh2880_a1_v2) HAS NOT RUN ON AN A1 YET (OFFLINE-EMULATED ONLY).")
-                say("  Path B 4320x2880 -> 3840x2560 (lead=8, by=956, A=1037, B=969, stock AF row 1399, +6/+7=27/32). Checked in emulation only.")
+                say("THIS SUPER 35 SENSOR STEP (Z5 / s35ogh2880_a1_v3) HAS NOT RUN ON AN A1 YET (OFFLINE-EMULATED ONLY).")
+                say("  Path B 4320x2880 -> 3840x2560 (lead=8, by=956, A=1037, B=969, stock AF row 1399, ZafSgcTable +0xb4=4344, +6/+7=27/32). Checked in emulation only.")
                 say("  Because Z5 writes +6/+7=27/32 into stored records, on a PAL camera apply with %s (4K 25p, %s ON) and stay on Movie." % (ON_MOVIE, a1_run.CROP_MENU))
                 say("  WARNING: DO NOT select 59.94p or 50p! Mode 0x821 is shared across 29.97p and 59.94p/50p, and this prototype omits H19 and any 0xa17156 hook.")
             elif a.what == "apply":

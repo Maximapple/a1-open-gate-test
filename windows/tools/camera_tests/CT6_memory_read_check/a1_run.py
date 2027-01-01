@@ -171,17 +171,17 @@ WRITE_STEPS = {
     "W17": ("libJit_a1_W17.so", "fbfddabaf63d6cb1003e543a5981407d41aec95df07b229dcb81c21e7ab60be6", "put back the screen words lcdfill_a1_v1"),
     "C19": ("libJit_a1_C19.so", "0a2f5ca6eb6f8c121bceef33b0572ab8409caf861b67b41785d00942a3df1d95", "apply the C3 preview routine lcdcycle_a1_v1 (3:2, 2:1, 2.25:1, 2.4:1; code in appFw.so: the routine, then one branch to it)"),
     "C20": ("libJit_a1_C20.so", "b4e84002cbb78ce8401a97e45afd203051ef2e194f15da371b0aedd2e49b6199", "put back the C3 preview routine lcdcycle_a1_v1"),
-    # Z5/Z6: RAM-only Super 35 3:2 Open Gate Path B prototype (s35ogh2880_a1_v2, modes 0x821/0x8c1, column 5, sensor mode 0x12).
-    # Y5/Y6: RAM-only Super 35 bottom-band diagnostic (s35t5_a1_v1, stock 5784x3264 -> 4336x2438 -> 3840x2160 stage +600 rows down).
+    # Z5/Z6: RAM-only Super 35 3:2 Open Gate Path B prototype (s35ogh2880_a1_v3, modes 0x821/0x8c1, column 5, sensor mode 0x12, ZafSgcTable +0xb4 synced for active IifPre).
+    # Y5/Y6: RAM-only Super 35 bottom-band diagnostic (s35t5_a1_v2, stock 5784x3264 -> 4336x2438 -> 3840x2160 stage +600 rows down, ZafSgcTable +0xb4/+0xca synced).
     # OFFLINE-EMULATED ONLY -- not yet tested on physical hardware. Avoid 59.94p/50p (no H19 / 0xa17156 hook).
-    "Z5": ("libJit_a1_Z5.so", "2e95e6dd1cdc1094a47cdf052e9ea2f5dd074d6aa744e4abd8869b90a836681d",
-           "apply the Super 35 3:2 Open Gate prototype s35ogh2880_a1_v2 (OFFLINE-EMULATED ONLY; modes 0x821/0x8c1, col 5, lead=8, by=956, A=1037, B=969, stock AF 1399, +6/+7=27/32, 5760x3840 -> 4320x2880 -> 3840x2560; avoid 59.94p/50p)"),
-    "Z6": ("libJit_a1_Z6.so", "6b61d4bc9b5ae856b9733f7614c52c6cc5cad1844f1d9140887ebf81bd7d0b65",
-           "put back the Super 35 3:2 Open Gate prototype s35ogh2880_a1_v2"),
-    "Y5": ("libJit_a1_Y5.so", "fd3a6d1f5c8c05a9a129270cb7ea5e267c2ee19d68dfadf4cc484b53c1dfad91",
-           "apply the diagnostic Super 35 bottom-band step s35t5_a1_v1 (OFFLINE-EMULATED ONLY; 3840-row S35 readout, stock 5784x3264 -> 4336x2438 -> 3840x2160 stage +600 rows down, stock AF 1399, stock 1/1 sampling; avoid 59.94p/50p)"),
-    "Y6": ("libJit_a1_Y6.so", "b6b3a9b5f19dcf38a6b40ad31f460ca581553d78d9079997fa745e8048d6cf08",
-           "put back the diagnostic Super 35 bottom-band step s35t5_a1_v1"),
+    "Z5": ("libJit_a1_Z5.so", "81c6b1eec25c530d0a2d052108e875ab4e86033ae7ecd5125b7e1dae2af3ff19",
+           "apply the Super 35 3:2 Open Gate prototype s35ogh2880_a1_v3 (OFFLINE-EMULATED ONLY; modes 0x821/0x8c1, col 5, lead=8, by=956, A=1037, B=969, stock AF 1399, ZafSgcTable +0xb4=4344, +6/+7=27/32, 5760x3840 -> 4320x2880 -> 3840x2560; avoid 59.94p/50p)"),
+    "Z6": ("libJit_a1_Z6.so", "4dcd257a8f8a833821675d59458dbf27cdb93f1b6d7ba7d43ac28cfbcc2bdfe9",
+           "put back the Super 35 3:2 Open Gate prototype s35ogh2880_a1_v3"),
+    "Y5": ("libJit_a1_Y5.so", "7c84252a7bc609f58facab8256d3e1e2059457a8b6f6c16569eb3b752ffac240",
+           "apply the diagnostic Super 35 bottom-band step s35t5_a1_v2 (OFFLINE-EMULATED ONLY; 3840-row S35 readout, stock 5784x3264 -> 4336x2438 -> 3840x2160 stage +600 rows down, stock AF 1399, ZafSgcTable +0xb4=4344/+0xca=1079, stock 1/1 sampling; avoid 59.94p/50p)"),
+    "Y6": ("libJit_a1_Y6.so", "cd42fb51aabe36f73a117e73ac8a06a84e49b516ce9a0cc1a1373b39b3427cbf",
+           "put back the diagnostic Super 35 bottom-band step s35t5_a1_v2"),
 }
 PINS.update({k: v[:2] for k, v in WRITE_STEPS.items()})
 # This body's facts for WHAT THIS SAYS, the last lines of a check and a dump (what_it_says.py). The camera's own stop ("FW: S-Ele Refresh ng force
